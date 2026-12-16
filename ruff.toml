@@ -2,8 +2,19 @@ target-version = "py311"
 
 [lint]
 # Blocking checks in CI: syntax errors, invalid comparisons, misplaced statements,
-# undefined names in __all__.
-select = ["E9", "F63", "F7", "F82"]
+# undefined names in __all__, and the size and complexity of functions: C901 (cyclomatic
+# complexity > 10), PLR0911 (> 6 returns), PLR0912 (> 12 branches), PLR0915 (> 50 statements).
+# Functions over those limits when they landed carry a `# noqa: <code>` on their `def` line: that
+# is the baseline. New code stays under the limits; split a function rather than adding a noqa.
+select = ["E9", "F63", "F7", "F82", "C901", "PLR0911", "PLR0912", "PLR0915"]
 # TODO: F821 (undefined name) currently flags a real bug in scripts/blender.py
 # (`slef.camera_id`). Remove this ignore once it is fixed.
 ignore = ["F821"]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.per-file-ignores]
+# Vendored from TBS093A/xgpu-ci: change them there, not here.
+"ci-gate.py" = ["C901", "PLR0911", "PLR0912", "PLR0915"]
+"build-pr-comment.py" = ["C901", "PLR0911", "PLR0912", "PLR0915"]
