@@ -34,6 +34,7 @@ cd agent
 gofmt -l .                 # must print nothing (CI)
 go vet ./...
 go test -race -count=1 ./...
+go test -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -1
 go build ./cmd/xgpu-agent
 ```
 
@@ -42,7 +43,9 @@ go build ./cmd/xgpu-agent
 - Branch from `develop` (`feat/…`, `fix/…`, `chore/…`). PRs target `develop`, and commits follow
   Conventional Commits with a scope.
 - `pre-merge` is the gate. It runs CI policy, gitleaks, Trivy fs, lint (ruff on the remaining
-  Python, gofmt and go vet), and `go test -race` with cross-compiled binaries. `agent.yml`,
+  Python, gofmt and go vet), and `go test -race` with cross-compiled binaries. Total statement
+  coverage of `agent/` must stay at or above `COVERAGE_MIN` in that job; a change that lowers
+  coverage adds tests, and lowering the floor needs a reason in the PR. `agent.yml`,
   `agent-e2e.yml` and `gltf-preview.yml` cover the images and the end-to-end run against the
   backend image.
 - A protocol change lands in xgpu-backend and here together, and the backend stays compatible

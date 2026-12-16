@@ -134,18 +134,26 @@ jobs:
       - name: go test -race & cross-compile windows/linux binaries
         env:
           SHA: ${{ github.sha }}
+          # Floor for total statement coverage of agent/ (75.4% when the floor was added).
+          # Raise it when coverage grows; lowering it needs a reason in the PR.
+          COVERAGE_MIN: "73.0"
         run: |
           set -uo pipefail
           rc=0
+          coverage="n/a"
           {
-            (cd agent && go test -race -count=1 ./...) \
+            (cd agent && go test -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...) \
+              && coverage=$(cd agent && go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $NF); print $NF}') \
+              && { echo "### Go coverage ${coverage}% (floor ${COVERAGE_MIN}%), least-covered functions"; echo '```'; (cd agent && go tool cover -func=coverage.out | awk '{print $NF, $2, $1}' | sort -n | head -25); echo '```'; } >> "$GITHUB_STEP_SUMMARY" \
+              && { awk -v c="$coverage" -v m="$COVERAGE_MIN" 'BEGIN { exit !(c + 0 >= m + 0) }' \
+                   || { echo "::error::coverage ${coverage}% is below the ${COVERAGE_MIN}% floor"; false; }; } \
               && mkdir -p agent/dist \
               && (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$SHA" -o dist/xgpu-agent-linux-amd64 ./cmd/xgpu-agent) \
               && (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$SHA" -o dist/xgpu-agent-linux-arm64 ./cmd/xgpu-agent) \
               && (cd agent && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$SHA" -o dist/xgpu-agent-windows-amd64.exe ./cmd/xgpu-agent) \
               && (cd agent/dist && for f in xgpu-agent-*; do sha256sum "$f" > "$f.sha256"; done)
           } || rc=$?
-          python3 ci-gate.py result unit-tests "$rc" "go test -race + linux-amd64/arm64 + windows-amd64.exe"
+          python3 ci-gate.py result unit-tests "$rc" "go test -race (coverage ${coverage}%, floor ${COVERAGE_MIN}%) + linux-amd64/arm64 + windows-amd64.exe"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
