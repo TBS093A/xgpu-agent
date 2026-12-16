@@ -23,6 +23,7 @@ env:
   FAIL_SEVERITIES: CRITICAL
   GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
   TRIVY_IMAGE: aquasec/trivy:0.75.0
+  COVERAGE_MIN: "72"   # statement coverage of agent/ (75.4% on 2026-12-17): raise it as coverage grows, never lower it
 
 jobs:
   ci-policy:
@@ -138,7 +139,7 @@ jobs:
           set -uo pipefail
           rc=0
           {
-            (cd agent && go test -race -count=1 ./...) \
+            (cd agent && go test -race -count=1 -coverprofile=coverage.out ./...) \
               && mkdir -p agent/dist \
               && (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$SHA" -o dist/xgpu-agent-linux-amd64 ./cmd/xgpu-agent) \
               && (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$SHA" -o dist/xgpu-agent-linux-arm64 ./cmd/xgpu-agent) \
@@ -146,6 +147,17 @@ jobs:
               && (cd agent/dist && for f in xgpu-agent-*; do sha256sum "$f" > "$f.sha256"; done)
           } || rc=$?
           python3 ci-gate.py result unit-tests "$rc" "go test -race + linux-amd64/arm64 + windows-amd64.exe"
+      - name: coverage floor
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          # Go reports statement coverage; ci-gate.py reads it from the coverage-summary JSON shape
+          # ({"total": {"lines": {"pct": N}}}). A missing profile fails the gate (no file to read).
+          if [ -f agent/coverage.out ]; then
+            pct=$(cd agent && go tool cover -func=coverage.out | awk '/^total:/ { sub("%", "", $NF); print $NF }')
+            printf '{"total": {"lines": {"pct": %s}}}\n' "$pct" > coverage-summary.json
+          fi
+          python3 ci-gate.py coverage coverage-summary.json --min "$COVERAGE_MIN"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -171,7 +183,7 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false, sparse-checkout: build-pr-comment.py, sparse-checkout-cone-mode: false }
+        with: { persist-credentials: false, sparse-checkout: "build-pr-comment.py\n.github/ci-gates.json", sparse-checkout-cone-mode: false }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { pattern: gate-*, path: gates }
       - name: Merge verdicts and render the table

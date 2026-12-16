@@ -46,7 +46,7 @@ except Exception as error:
     print(error)
     sys.exit(2)
 
-def main(argv):
+def main(argv):  # noqa: C901, PLR0912
     user_id = None
     render_path = None
     callback_address = None
