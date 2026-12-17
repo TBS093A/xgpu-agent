@@ -159,6 +159,18 @@ func (c *Client) SendAnswers(ctx context.Context, attemptID int64, answers []Ans
 	return c.call(ctx, http.MethodPost, fmt.Sprintf("/attempts/%d/responses", attemptID), body, nil)
 }
 
+// SendProvisionEvent reports the status, log lines, and result of a node provisioning directive.
+func (c *Client) SendProvisionEvent(ctx context.Context, provisionID string, event ProvisionEvent) error {
+	if len(event.LogLines) > MaxLogLinesPerEvent {
+		event.LogLines = event.LogLines[len(event.LogLines)-MaxLogLinesPerEvent:]
+	}
+	if event.Error != nil && len(*event.Error) > MaxErrorChars {
+		tail := (*event.Error)[len(*event.Error)-MaxErrorChars:]
+		event.Error = &tail
+	}
+	return c.call(ctx, http.MethodPost, fmt.Sprintf("/provisions/%s/events", provisionID), event, nil)
+}
+
 // SendChunk streams the tokens a replica generated for a request since the last chunk.
 func (c *Client) SendChunk(ctx context.Context, attemptID int64, chunk Chunk) (ChunkResponse, error) {
 	var out ChunkResponse

@@ -275,10 +275,28 @@ type CheckpointDirective struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
+// ProvisionDirective instructs the agent to pre-install or verify a runtime/image/toolset on this node.
+type ProvisionDirective struct {
+	ID     string         `json:"id"`
+	Kind   string         `json:"kind"` // "python_runtime" | "docker_image" | "verify_tools"
+	Python *pyenv.Runtime `json:"python,omitempty"`
+	Image  string         `json:"image,omitempty"`
+	Tools  []string       `json:"tools,omitempty"`
+}
+
+// ProvisionEvent is the body of POST /agent/v1/provisions/{id}/events.
+type ProvisionEvent struct {
+	Status   string         `json:"status"` // RUNNING | SUCCEEDED | FAILED
+	LogLines []string       `json:"log_lines,omitempty"`
+	Error    *string        `json:"error,omitempty"`
+	Result   map[string]any `json:"result,omitempty"`
+}
+
 type HeartbeatResponse struct {
 	Assignments              []Assignment          `json:"assignments"`
 	Cancel                   []int64               `json:"cancel"`
 	Checkpoint               []CheckpointDirective `json:"checkpoint,omitempty"`
+	Provisions               []ProvisionDirective  `json:"provisions,omitempty"`
 	LifecycleState           string                `json:"lifecycle_state,omitempty"`
 	HeartbeatIntervalSeconds float64               `json:"heartbeat_interval_seconds"`
 	TasksLimit               *int                  `json:"tasks_limit"` // parallel attempts the owner allows; can change
