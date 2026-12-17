@@ -199,3 +199,25 @@ func TestPinnedUVIsDownloadedVerifiedAndKept(t *testing.T) {
 		t.Fatalf("a changed archive must be refused, got %v", err)
 	}
 }
+
+func TestDefaultAIPackagesMatchInferenceRequirementsTxt(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "images", "inference", "requirements.txt"))
+	if err != nil {
+		t.Fatalf("read images/inference/requirements.txt: %v", err)
+	}
+	var want []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		want = append(want, trimmed)
+	}
+	rt := DefaultAIRuntime("")
+	if rt.Version != DefaultPythonVersion || rt.Torch != DefaultTorchVersion {
+		t.Fatalf("unexpected default runtime: %+v", rt)
+	}
+	if strings.Join(rt.Packages, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("DefaultAIPackages drifted from images/inference/requirements.txt:\n got: %v\nwant: %v", rt.Packages, want)
+	}
+}
