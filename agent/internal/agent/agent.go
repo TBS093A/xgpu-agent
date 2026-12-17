@@ -45,6 +45,7 @@ type Agent struct {
 	mu         sync.Mutex
 	slots      *slots.Slots // sized by the backend (tasks_limit) on registration and every heartbeat
 	executions map[int64]*Execution
+	provisions map[string]struct{}
 	running    sync.WaitGroup
 	fatal      error
 	wake       chan struct{}
@@ -62,6 +63,7 @@ func New(c config.Config, backend Backend, r runner.Runner, t transfer.Transfer,
 		metrics:    metrics,
 		slots:      slots.New(),
 		executions: map[int64]*Execution{},
+		provisions: map[string]struct{}{},
 		wake:       make(chan struct{}, 1),
 		interval:   5 * time.Second,
 	}
@@ -215,6 +217,7 @@ func (a *Agent) HeartbeatOnce(ctx context.Context) error {
 	for _, e := range stop {
 		go e.Stop("cancelled by backend") // the container takes a while to stop
 	}
+	a.launchProvisions(resp.Provisions)
 	return nil
 }
 
