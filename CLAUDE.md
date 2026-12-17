@@ -40,6 +40,11 @@ go build ./cmd/xgpu-agent
 
 ## Workflow
 
+- `ci-gate.py`, `build-pr-comment.py` and `ci-shared.py` come from
+  [TBS093A/xgpu-ci](https://github.com/TBS093A/xgpu-ci), pinned in `.github/ci-shared.lock`.
+  Never edit them here: the `shared-ci` check fails on that. Change them in xgpu-ci, then run
+  `python3 ci-shared.py update <commit>`. This repository's rows of the PR comment table are in
+  `.github/ci-gates.json`.
 - Branch from `develop` (`feat/…`, `fix/…`, `chore/…`). PRs target `develop`, and commits follow
   Conventional Commits with a scope.
 - `pre-merge` is the gate. It runs CI policy, gitleaks, Trivy fs, lint (ruff on the remaining
