@@ -88,7 +88,7 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 		done:        make(chan struct{}),
 	}
 	start := func(exe string) (*exec.Cmd, error) {
-		slog.Info("starting native process", "exe", exe, "args", strings.Join(args, " "))
+		slog.Info("starting native process", "exe", exe, "command", summarizeCommand(exe, args))
 		cmd := exec.Command(exe, args...)
 		if len(mounts) > 0 {
 			// Use the shortest container mount (typically /work) as the process working directory.
@@ -207,13 +207,14 @@ func isStoreAppAlias(path string) bool {
 var nativeToolOf = map[string]string{
 	"blender-render":    "blender",
 	"blender-synthetic": "blender",
-	"gltf-preview":      "blender",
+	"gltf-preview":      "gltf-preview",
 	"video-encode":      "ffmpeg",
 	"batch-inference":   "python",
 	"inference-server":  "python",
 	"image-generation":  "python",
 	"lora-finetune":     "python",
 	"pytorch-ddp":       "python",
+	"diloco":            "python",
 }
 
 // SupportedCapabilities keeps the capabilities whose host tool resolves, so the scheduler does not

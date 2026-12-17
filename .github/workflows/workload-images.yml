@@ -1,0 +1,147 @@
+# Build and publish the four xgpu workload container images to GHCR:
+#   ghcr.io/tbs093a/xgpu-blender:4.2.23
+#   ghcr.io/tbs093a/xgpu-ffmpeg:6.1
+#   ghcr.io/tbs093a/xgpu-inference:4
+#   ghcr.io/tbs093a/xgpu-gltf-preview:0.1.0
+#
+# Pull requests validate Dockerfiles without pushing; pushes to develop/master and manual
+# workflow_dispatch runs push <tag> and sha-<short> and print the pinned @sha256 digest.
+name: workload-images
+
+on:
+  pull_request:
+    branches: [develop]
+    paths: ["images/**", ".github/workflows/workload-images.yml"]
+  push:
+    branches: [develop, master]
+    paths: ["images/**", ".github/workflows/workload-images.yml"]
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Single image to build and push (all | blender | ffmpeg | inference | gltf-preview)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - blender
+          - ffmpeg
+          - inference
+          - gltf-preview
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workload-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ${{ vars.IMAGE_REGISTRY || 'ghcr.io/tbs093a' }}
+
+jobs:
+  build-pr:
+    name: build ${{ matrix.key }} (PR check)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: blender
+            context: images/blender
+            image: xgpu-blender
+            tag: "4.2.23"
+          - key: ffmpeg
+            context: images/ffmpeg
+            image: xgpu-ffmpeg
+            tag: "6.1"
+          - key: inference
+            context: images/inference
+            image: xgpu-inference
+            tag: "4"
+          - key: gltf-preview
+            context: images/gltf-preview
+            image: xgpu-gltf-preview
+            tag: "0.1.0"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - name: Docker build
+        run: |
+          set -euo pipefail
+          docker build \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "${{ matrix.image }}:${{ matrix.tag }}" "${{ matrix.context }}"
+
+  publish:
+    name: build & push ${{ matrix.key }}
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: blender
+            context: images/blender
+            image: xgpu-blender
+            tag: "4.2.23"
+          - key: ffmpeg
+            context: images/ffmpeg
+            image: xgpu-ffmpeg
+            tag: "6.1"
+          - key: inference
+            context: images/inference
+            image: xgpu-inference
+            tag: "4"
+          - key: gltf-preview
+            context: images/gltf-preview
+            image: xgpu-gltf-preview
+            tag: "0.1.0"
+    steps:
+      - name: Skip unselected image
+        id: filter
+        run: |
+          selected="${{ inputs.image || 'all' }}"
+          if [ "$selected" != "all" ] && [ "$selected" != "${{ matrix.key }}" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: steps.filter.outputs.run == 'true'
+        with: { persist-credentials: false }
+      - name: Build and push to GHCR
+        if: steps.filter.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo="${REGISTRY}/${{ matrix.image }}"
+          tag="${{ matrix.tag }}"
+          sha_tag="sha-${SHORT_SHA:0:7}"
+          host="${REGISTRY%%/*}"
+          echo "$GH_TOKEN" | docker login "$host" -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout "$host" > /dev/null 2>&1 || true' EXIT
+          docker build \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "${repo}:${tag}" \
+            -t "${repo}:${sha_tag}" \
+            "${{ matrix.context }}"
+          docker push "${repo}:${tag}"
+          docker push "${repo}:${sha_tag}"
+          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "${repo}:${tag}" 2>/dev/null || echo "${repo}:${tag}")
+          {
+            echo "### Published \`${{ matrix.image }}\`"
+            echo "- Tag: \`${repo}:${tag}\`"
+            echo "- Commit tag: \`${repo}:${sha_tag}\`"
+            echo "- Pinned digest: \`${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

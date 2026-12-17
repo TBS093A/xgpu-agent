@@ -54,7 +54,7 @@ func (d *Docker) Start(ctx context.Context, spec sandbox.Spec) (Handle, error) {
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("starting container", "command", d.Binary+" "+strings.Join(args, " "))
+	slog.Info("starting container", "command", summarizeCommand(d.Binary, args))
 	cmd := exec.Command(d.Binary, args...) // not tied to ctx: Stop ends it with docker stop
 	if len(spec.SecretEnv) > 0 {
 		cmd.Env = append(os.Environ(), sandbox.SecretEnviron(spec)...) // read by -e NAME

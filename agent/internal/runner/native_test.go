@@ -114,3 +114,62 @@ func TestNativeRunnerResolvesCustomToolOverrideAndRejectsMissingExecutable(t *te
 		t.Fatal("expected error for missing native executable")
 	}
 }
+
+func TestNativeCapabilitiesDistinguishGltfPreviewAndDiloco(t *testing.T) {
+	nr := NewNative(sandbox.Policy{}, map[string]string{
+		"blender": "/opt/blender/blender",
+		"python":  "/opt/python/bin/python3",
+	})
+	nr.LookPath = func(string) (string, error) { return "", errors.New("not found") }
+
+	kept, missing := nr.SupportedCapabilities([]string{"blender-render", "gltf-preview", "diloco"})
+	if strings.Join(kept, ",") != "blender-render,diloco" {
+		t.Fatalf("expected blender-render and diloco kept, got %v (missing=%v)", kept, missing)
+	}
+	if !strings.Contains(missing["gltf-preview"], `"gltf-preview"`) {
+		t.Fatalf("expected gltf-preview to require gltf-preview binary, got %q", missing["gltf-preview"])
+	}
+}
+
+func TestSummarizeCommandTruncatesLongInlineScripts(t *testing.T) {
+	longScript := "import os\n" + strings.Repeat("x = 1\n", 80)
+	cases := []struct {
+		name      string
+		exe       string
+		args      []string
+		wantSub   string
+		rejectSub string
+	}{
+		{
+			name:    "short command untouched",
+			exe:     "blender",
+			args:    []string{"-b", "/work/in/scene.blend", "-a"},
+			wantSub: "blender -b /work/in/scene.blend -a",
+		},
+		{
+			name:      "python -c truncated without newlines",
+			exe:       "python",
+			args:      []string{"-c", longScript},
+			wantSub:   "bytes)",
+			rejectSub: "\n",
+		},
+		{
+			name:      "blender --python-expr truncated",
+			exe:       "blender",
+			args:      []string{"-b", "scene.blend", "--python-expr", longScript},
+			wantSub:   "... (",
+			rejectSub: "\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := summarizeCommand(tc.exe, tc.args)
+			if !strings.Contains(got, tc.wantSub) {
+				t.Fatalf("summarizeCommand() = %q, want substring %q", got, tc.wantSub)
+			}
+			if tc.rejectSub != "" && strings.Contains(got, tc.rejectSub) {
+				t.Fatalf("summarizeCommand() = %q, must not contain %q", got, tc.rejectSub)
+			}
+		})
+	}
+}
