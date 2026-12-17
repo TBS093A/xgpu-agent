@@ -1,0 +1,22 @@
+{
+  "gates": [
+    ["secrets", "Secret scan (gitleaks)"],
+    ["ci-policy", "CI trust & SHA-pin policy"],
+    ["shared-ci", "Shared CI scripts (xgpu-ci)"],
+    ["lint", "Lint"],
+    ["unit-tests", "Tests"],
+    ["tests", "Build & bundle / smoke test"],
+    ["ui-e2e", "UI tests (Playwright)"],
+    ["semgrep", "SAST (Semgrep)"],
+    ["iac", "IaC scan (Trivy config)"],
+    ["sca-fs", "SCA dependencies (Trivy fs)"],
+    ["sca-image", "Image scan (Trivy image)"]
+  ],
+  "delivery": [
+    ["promote", "Promote develop -> master"],
+    ["push", "Publish artifacts / image"],
+    ["tag", "Release tag & GitHub Release"],
+    ["deploy", "Deploy"]
+  ],
+  "optional": ["ci-policy", "deploy", "iac", "lint", "push", "sca-fs", "sca-image", "semgrep", "shared-ci", "tests", "ui-e2e", "unit-tests"]
+}
