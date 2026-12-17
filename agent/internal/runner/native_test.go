@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
@@ -171,5 +172,77 @@ func TestSummarizeCommandTruncatesLongInlineScripts(t *testing.T) {
 				t.Fatalf("summarizeCommand() = %q, must not contain %q", got, tc.rejectSub)
 			}
 		})
+	}
+}
+
+func TestNativeRunnerStopWithGraceWritesStopFileAndLetsProcessExitCleanly(t *testing.T) {
+	workDir := t.TempDir()
+	outDir := filepath.Join(workDir, "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(workDir, "train.py")
+	script := `import os, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+stop_file = os.environ["XGPU_STOP_FILE"]
+print("TRAIN_READY", flush=True)
+while not os.path.exists(stop_file):
+    time.sleep(0.05)
+with open(sys.argv[1], "w") as fh:
+    fh.write("checkpoint_flushed")
+print("CKPT_SAVED", flush=True)
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nr := NewNative(sandbox.Policy{HostCPUs: 2, HostMemoryMB: 4096}, nil)
+	h, err := nr.Start(context.Background(), sandbox.Spec{
+		Name:    "attempt-grace-1",
+		Command: []string{"python3", "/work/train.py", "/work/out/saved.txt"},
+		Env:     map[string]string{"XGPU_STOP_FILE": "/work/.xgpu-stop"},
+		Mounts:  []sandbox.Mount{{Host: workDir, Container: "/work"}, {Host: outDir, Container: "/work/out"}},
+		Slots:   1,
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	gs, ok := h.(GracefulStopper)
+	if !ok {
+		t.Fatal("native handle must implement GracefulStopper")
+	}
+	ready := make(chan struct{})
+	go func() {
+		for line := range h.Lines() {
+			if line == "TRAIN_READY" {
+				close(ready)
+			}
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for TRAIN_READY")
+	}
+	gs.StopWithGrace(5 * time.Second)
+	if code := h.Wait(); code != 0 {
+		t.Fatalf("expected clean exit 0 after stop file, got %d", code)
+	}
+	raw, err := os.ReadFile(filepath.Join(outDir, "saved.txt"))
+	if err != nil || string(raw) != "checkpoint_flushed" {
+		t.Fatalf("expected checkpoint_flushed, got %q err=%v", string(raw), err)
+	}
+}
+
+func TestIsTorchrunAndPrependPathDir(t *testing.T) {
+	if !isTorchrun("torchrun") || !isTorchrun(`C:\venv\Scripts\torchrun.exe`) || isTorchrun("python") {
+		t.Fatal("unexpected isTorchrun classification")
+	}
+	env := prependPathDir([]string{"HOME=/tmp", "PATH=/usr/bin"}, "/venv/bin")
+	if !strings.Contains(strings.Join(env, "\n"), "PATH=/venv/bin"+string(os.PathListSeparator)+"/usr/bin") {
+		t.Fatalf("expected /venv/bin prepended to PATH, got %v", env)
+	}
+	added := prependPathDir([]string{"HOME=/tmp"}, "/venv/bin")
+	if !strings.Contains(strings.Join(added, "\n"), "PATH=/venv/bin") {
+		t.Fatalf("expected PATH created when missing, got %v", added)
 	}
 }

@@ -64,6 +64,13 @@ func TestHeartbeatCheckpointDirectiveFlushesSyncDirsManifestLastAndReportsCheckp
 	if got := h.transfer.keys(); !slices.Equal(got, wantKeys) {
 		t.Fatalf("uploaded checkpoint keys: got %v, want %v", got, wantKeys)
 	}
+	started := h.runner.started()
+	if len(started) != 1 || started[0].spec.Env["XGPU_STOP_FILE"] != "/work/.xgpu-stop" {
+		t.Fatalf("expected XGPU_STOP_FILE env on attempt, got %+v", started)
+	}
+	if got := started[0].graceReceived(); got <= 0 {
+		t.Fatalf("expected positive StopWithGrace duration on checkpoint preemption, got %v", got)
+	}
 }
 
 func TestControlledShutdownCheckpointsSyncDirWorkloadInsteadOfFailing(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,14 +59,16 @@ type Execution struct {
 	ctx         context.Context // cancelled when the attempt is stopped or failed from outside
 	cancel      context.CancelFunc
 
-	mu              sync.Mutex
-	handle          runner.Handle
-	checkpointGrace time.Duration
-	log             *os.File // full container output, next to (not inside) the container's mount
-	outputDir       string
-	relay           *relay.Relay
-	uploaded        map[string]workspace.Stamp // outputs already uploaded (synced while running)
-	syncedAt        time.Time
+	mu                 sync.Mutex
+	handle             runner.Handle
+	checkpointGrace    time.Duration
+	checkpointDeadline time.Time
+	workDir            string
+	log                *os.File // full container output, next to (not inside) the container's mount
+	outputDir          string
+	relay              *relay.Relay
+	uploaded           map[string]workspace.Stamp // outputs already uploaded (synced while running)
+	syncedAt           time.Time
 }
 
 func newExecution(a protocol.Assignment, d deps, slots int) *Execution {
@@ -106,8 +109,9 @@ func (e *Execution) FailAndStop(reason string) {
 }
 
 // CheckpointAndStop: graceful preemption or controlled drain (T04 + S05).
-// Marks phase CheckpointSaved and stops the container; Run() flushes sync_dirs (manifest.json last)
-// before reporting CHECKPOINT_SAVED and cleaning up the workspace.
+// Writes the cross-platform XGPU_STOP_FILE marker and stops the container/process with a grace
+// window so training scripts can flush an emergency checkpoint; Run() then flushes sync_dirs
+// (manifest.json last) before reporting CHECKPOINT_SAVED and cleaning up the workspace.
 func (e *Execution) CheckpointAndStop(grace time.Duration, reason string) {
 	if !e.state.Checkpoint(reason) {
 		return
@@ -115,16 +119,39 @@ func (e *Execution) CheckpointAndStop(grace time.Duration, reason string) {
 	if grace <= 0 {
 		grace = 30 * time.Second
 	}
+	deadline := e.now().Add(grace)
 	e.mu.Lock()
 	e.checkpointGrace = grace
+	e.checkpointDeadline = deadline
+	workDir := e.workDir
 	e.mu.Unlock()
-	slog.Info("checkpointing and stopping attempt", "attempt", e.ID(), "reason", reason, "grace", grace)
-	e.teardown()
+	if workDir != "" {
+		_ = os.WriteFile(filepath.Join(workDir, ".xgpu-stop"), []byte(reason+"\n"), 0o600)
+	}
+	// Reserve 75% of the grace window for the workload to save its checkpoint and the rest
+	// (plus any unused process time) for uploading synced checkpoint files.
+	processGrace := grace * 3 / 4
+	if processGrace < time.Second {
+		processGrace = grace
+	}
+	slog.Info("checkpointing and stopping attempt", "attempt", e.ID(), "reason", reason, "grace", grace, "process_grace", processGrace)
+	e.teardownWithGrace(processGrace)
 }
 
 func (e *Execution) teardown() {
 	e.cancel()
 	if h := e.currentHandle(); h != nil {
+		h.Stop()
+	}
+}
+
+func (e *Execution) teardownWithGrace(grace time.Duration) {
+	e.cancel()
+	if h := e.currentHandle(); h != nil {
+		if gs, ok := h.(runner.GracefulStopper); ok {
+			gs.StopWithGrace(grace)
+			return
+		}
 		h.Stop()
 	}
 }
@@ -159,11 +186,13 @@ func (e *Execution) Run() (attempt.Phase, error) {
 	if e.state.Phase() == attempt.CheckpointSaved && planned {
 		e.mu.Lock()
 		grace := e.checkpointGrace
+		deadline := e.checkpointDeadline
 		e.mu.Unlock()
-		if grace <= 0 {
-			grace = 30 * time.Second
+		uploadBudget := time.Until(deadline)
+		if deadline.IsZero() || uploadBudget < 5*time.Second {
+			uploadBudget = max(5*time.Second, grace/4)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), grace)
+		ctx, cancel := context.WithTimeout(context.Background(), uploadBudget)
 		e.syncForCheckpoint(ctx)
 		cancel()
 	}
@@ -222,6 +251,9 @@ func (e *Execution) run(paths attempt.Paths) error {
 		e.state.Stop("backend refused RUNNING")
 		return errStopped
 	}
+	e.mu.Lock()
+	e.workDir = paths.Work
+	e.mu.Unlock()
 	e.outputDir = paths.OutputDir
 	if err := workspace.Prepare(paths); err != nil {
 		return err
@@ -318,6 +350,9 @@ func (e *Execution) spec(paths attempt.Paths) (sandbox.Spec, error) {
 	// Where /work really is: a native runner rewrites it to the host folder, so scripts that get
 	// container paths inside their arguments (python -c ARGS) can rebase them.
 	env["XGPU_WORK_ROOT"] = protocol.ContainerWorkRoot
+	// Cross-platform graceful stop marker written before SIGTERM/StopWithGrace so training scripts
+	// on Windows and Linux can flush an emergency checkpoint cleanly.
+	env["XGPU_STOP_FILE"] = protocol.ContainerWorkRoot + "/.xgpu-stop"
 	if e.traceparent != "" {
 		env["TRACEPARENT"] = e.traceparent
 	}

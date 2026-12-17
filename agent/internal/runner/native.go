@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -66,35 +67,45 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 	}
 
 	mounts := sortedMounts(spec.Mounts)
-	managedPython := n.Python != nil && spec.Python != nil && isPython(spec.Command[0])
+	managedTorchrun := n.Python != nil && spec.Python != nil && isTorchrun(spec.Command[0])
+	managedPython := n.Python != nil && spec.Python != nil && (isPython(spec.Command[0]) || managedTorchrun)
 	exe := ""
 	if !managedPython {
 		if exe, err = n.resolveExecutable(spec.Command[0], mounts); err != nil {
 			return nil, err
 		}
 	}
-	args := make([]string, 0, len(spec.Command)-1)
+	args := make([]string, 0, len(spec.Command)+2)
+	if managedTorchrun {
+		args = append(args, "-m", "torch.distributed.run")
+	}
 	for _, arg := range spec.Command[1:] {
 		args = append(args, rewriteMountPath(arg, mounts))
 	}
 	env := buildNativeEnv(os.Environ(), spec.AllEnv(), mounts, spec.GPUUUIDs, res.GPUs)
+	stopFile := rewriteMountPath(spec.Env["XGPU_STOP_FILE"], mounts)
 
 	reader, writer := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &nativeHandle{
 		stopTimeout: n.StopTimeout,
+		stopFile:    stopFile,
 		cancel:      cancel,
 		lines:       make(chan string, 256),
 		done:        make(chan struct{}),
 	}
 	start := func(exe string) (*exec.Cmd, error) {
+		runEnv := env
+		if managedPython {
+			runEnv = prependPathDir(env, filepath.Dir(exe))
+		}
 		slog.Info("starting native process", "exe", exe, "command", summarizeCommand(exe, args))
 		cmd := exec.Command(exe, args...)
 		if len(mounts) > 0 {
 			// Use the shortest container mount (typically /work) as the process working directory.
 			cmd.Dir = mounts[len(mounts)-1].Host
 		}
-		cmd.Env = env
+		cmd.Env = runEnv
 		cmd.Stdout = writer
 		cmd.Stderr = writer
 		if err := cmd.Start(); err != nil {
@@ -142,10 +153,43 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 	return h, nil
 }
 
+// baseExecutableName returns the lower-case executable stem across both Unix and Windows paths.
+func baseExecutableName(executable string) string {
+	normalized := strings.ReplaceAll(executable, `\`, "/")
+	return strings.ToLower(strings.TrimSuffix(path.Base(normalized), ".exe"))
+}
+
 // isPython says whether a command starts the Python interpreter (python, python3, python.exe).
 func isPython(executable string) bool {
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(executable), ".exe"))
+	base := baseExecutableName(executable)
 	return base == "python" || base == "python3"
+}
+
+// isTorchrun says whether a command invokes PyTorch's distributed launcher (torchrun).
+func isTorchrun(executable string) bool {
+	return baseExecutableName(executable) == "torchrun"
+}
+
+// prependPathDir prepends dir to PATH inside env so subprocesses launched by a managed venv
+// (e.g. torchrun or python child scripts) resolve executables from the same venv first.
+func prependPathDir(env []string, dir string) []string {
+	if dir == "" {
+		return env
+	}
+	out := append([]string(nil), env...)
+	for i, entry := range out {
+		if sameEnvKey(envKey(entry), "PATH") {
+			key := envKey(entry)
+			val := entry[len(key)+1:]
+			if val == "" {
+				out[i] = key + "=" + dir
+			} else {
+				out[i] = key + "=" + dir + string(os.PathListSeparator) + val
+			}
+			return out
+		}
+	}
+	return append(out, "PATH="+dir)
 }
 
 func (n *Native) resolveExecutable(raw string, mounts []sandbox.Mount) (string, error) {
@@ -319,6 +363,7 @@ func setEnv(env []string, key, value string) []string {
 
 type nativeHandle struct {
 	stopTimeout time.Duration
+	stopFile    string             // cross-platform graceful stop marker (XGPU_STOP_FILE) for Windows & Linux
 	cancel      context.CancelFunc // stops the environment build before the process starts
 	mu          sync.Mutex
 	cmd         *exec.Cmd // nil while the Python environment is being built
@@ -369,6 +414,10 @@ func (h *nativeHandle) Wait() int {
 }
 
 func (h *nativeHandle) Stop() {
+	h.StopWithGrace(h.stopTimeout)
+}
+
+func (h *nativeHandle) StopWithGrace(grace time.Duration) {
 	h.stopOnce.Do(func() {
 		select {
 		case <-h.done:
@@ -378,10 +427,16 @@ func (h *nativeHandle) Stop() {
 		if h.cancel != nil {
 			h.cancel() // an environment build still running stops; a started process is not affected
 		}
-		if p := h.process(); p != nil {
-			_ = p.Signal(os.Interrupt)
+		if h.stopFile != "" {
+			_ = os.WriteFile(h.stopFile, []byte("stop\n"), 0o600)
 		}
-		timeout := h.stopTimeout
+		if p := h.process(); p != nil {
+			_ = p.Signal(os.Interrupt) // works on Unix; Windows workloads observe XGPU_STOP_FILE
+		}
+		timeout := grace
+		if timeout <= 0 {
+			timeout = h.stopTimeout
+		}
 		if timeout <= 0 {
 			timeout = 5 * time.Second
 		}

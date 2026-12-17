@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"strconv"
@@ -27,6 +28,12 @@ type Handle interface {
 	Wait() int
 	// Stop stops the container (idempotent); Wait returns afterwards.
 	Stop()
+}
+
+// GracefulStopper is an optional Handle interface that lets callers supply an explicit grace
+// window (e.g. during graceful checkpoint preemption) before the process is force-killed.
+type GracefulStopper interface {
+	StopWithGrace(grace time.Duration)
 }
 
 type Runner interface {
@@ -131,17 +138,27 @@ func (h *dockerHandle) Wait() int {
 }
 
 func (h *dockerHandle) Stop() {
+	h.StopWithGrace(h.docker.StopTimeout)
+}
+
+func (h *dockerHandle) StopWithGrace(grace time.Duration) {
 	h.stopOnce.Do(func() {
 		select {
 		case <-h.done:
 			return
 		default:
 		}
-		timeout := strconv.Itoa(int(h.docker.StopTimeout.Seconds()))
-		_ = exec.Command(h.docker.Binary, "stop", "-t", timeout, h.name).Run()
+		if grace <= 0 {
+			grace = h.docker.StopTimeout
+		}
+		if grace <= 0 {
+			grace = 5 * time.Second
+		}
+		timeoutSec := max(1, int(math.Ceil(grace.Seconds())))
+		_ = exec.Command(h.docker.Binary, "stop", "-t", strconv.Itoa(timeoutSec), h.name).Run()
 		select {
 		case <-h.done:
-		case <-time.After(h.docker.StopTimeout + 5*time.Second):
+		case <-time.After(grace + 5*time.Second):
 			_ = h.cmd.Process.Kill()
 		}
 	})

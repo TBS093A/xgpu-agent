@@ -29,15 +29,16 @@ type script struct {
 }
 
 type fakeHandle struct {
-	spec    sandbox.Spec
-	script  script
-	lines   chan string
-	stop    chan struct{}
-	done    chan struct{}
-	once    sync.Once
-	code    int
-	stopped bool
-	mu      sync.Mutex
+	spec      sandbox.Spec
+	script    script
+	lines     chan string
+	stop      chan struct{}
+	done      chan struct{}
+	once      sync.Once
+	code      int
+	stopped   bool
+	stopGrace time.Duration
+	mu        sync.Mutex
 }
 
 func (h *fakeHandle) host(containerPath string) string {
@@ -87,13 +88,24 @@ func (h *fakeHandle) run() {
 func (h *fakeHandle) Lines() <-chan string { return h.lines }
 func (h *fakeHandle) Wait() int            { <-h.done; return h.code }
 func (h *fakeHandle) Stop() {
+	h.StopWithGrace(0)
+}
+
+func (h *fakeHandle) StopWithGrace(grace time.Duration) {
 	h.once.Do(func() {
 		h.mu.Lock()
 		h.stopped = true
+		h.stopGrace = grace
 		h.mu.Unlock()
 		close(h.stop)
 	})
 	<-h.done
+}
+
+func (h *fakeHandle) graceReceived() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.stopGrace
 }
 
 func (h *fakeHandle) wasStopped() bool {
