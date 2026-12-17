@@ -2,7 +2,7 @@
 # image-generation and lora-finetune workloads:
 # no entrypoint (the backend's command starts with "python"), non-root.
 #
-#   docker build -t xgpu-inference:3 images/inference
+#   docker build -t ghcr.io/tbs093a/xgpu-inference:4 images/inference
 #
 # The model and the input files are downloaded by the agent into /work/in, so the container runs
 # without network (HF_HUB_OFFLINE). The root filesystem is read-only on nodes: every cache goes to

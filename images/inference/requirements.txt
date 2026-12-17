@@ -1,7 +1,7 @@
 # On top of the base image's PyTorch.
 # transformers' pipelines (batch-inference): text (feature-extraction), speech (Whisper), vision
 # (image-to-text, image-classification); diffusers (image-generation): SD, SDXL, Flux.
-# peft (lora-finetune): LoRA adapters; bitsandbytes: 4-bit base models (QLoRA, CUDA only).
+# peft + trl + datasets (lora-finetune): LoRA/QLoRA SFT and DPO adapters; bitsandbytes: 4-bit base models (CUDA only).
 transformers==4.46.3
 tokenizers==0.20.3
 diffusers==0.31.0
@@ -12,3 +12,5 @@ safetensors==0.4.5
 pillow==11.0.0
 peft==0.13.2
 bitsandbytes==0.44.1
+datasets==3.1.0
+trl==0.12.1
