@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/TBS093A/xgpu-agent/agent/internal/agent"
 	"github.com/TBS093A/xgpu-agent/agent/internal/config"
 	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/pyenv"
 	"github.com/TBS093A/xgpu-agent/agent/internal/runner"
 	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 	"github.com/TBS093A/xgpu-agent/agent/internal/sysinfo"
@@ -29,11 +31,78 @@ import (
 var version = "dev"
 
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
-		fmt.Println("xgpu-agent", version)
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--version", "version":
+			fmt.Println("xgpu-agent", version)
+			return
+		case "bootstrap":
+			os.Exit(runBootstrap(os.Args[2:]))
+		}
 	}
 	os.Exit(run())
+}
+
+func runBootstrap(args []string) int {
+	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	runnerFlag := fs.String("runner", defaultEnv("XGPU_RUNNER", "auto"), "runner mode: auto, native, or docker")
+	workDir := fs.String("work-dir", defaultEnv("XGPU_WORK_DIR", "/var/lib/xgpu-agent"), "agent work directory for managed Python environments")
+	dockerBin := fs.String("docker", defaultEnv("XGPU_DOCKER_BIN", "docker"), "docker binary path")
+	gpusFlag := fs.String("gpus", defaultEnv("XGPU_GPUS", "auto"), "GPU visibility: auto, none, all, or device=...")
+	pyVersion := fs.String("python", pyenv.DefaultPythonVersion, "Python minor version to pre-install in native mode")
+	allImages := fs.Bool("all-images", false, "docker mode: also pull optional photogrammetry and ci-runner images")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	cfg := config.Config{
+		Runner:           strings.ToLower(strings.TrimSpace(*runnerFlag)),
+		WorkDir:          strings.TrimSpace(*workDir),
+		Docker:           strings.TrimSpace(*dockerBin),
+		GPUs:             strings.TrimSpace(*gpusFlag),
+		ContainerUser:    "auto",
+		ContainerNetwork: "none",
+		GangNetwork:      "host",
+		GangShmSize:      "1g",
+		PidsLimit:        4096,
+	}
+	if cfg.Runner != "docker" && cfg.Runner != "native" && cfg.Runner != "auto" {
+		fmt.Fprintf(os.Stderr, "xgpu-agent bootstrap: --runner must be docker, native, or auto, got %q\n", cfg.Runner)
+		return 2
+	}
+	if err := os.MkdirAll(cfg.WorkDir, 0o750); err != nil {
+		fmt.Fprintln(os.Stderr, "xgpu-agent bootstrap:", err)
+		return 2
+	}
+	policy, err := sandbox.BuildPolicy(cfg, sysinfo.HostFacts())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "xgpu-agent bootstrap:", err)
+		return 2
+	}
+	execRunner, mode := selectRunner(cfg, policy)
+	provisioner, ok := execRunner.(runner.Provisioner)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "xgpu-agent bootstrap: runner does not support provisioning")
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := runner.Bootstrap(ctx, provisioner, runner.BootstrapOptions{
+		RunnerMode:    mode,
+		PythonVersion: *pyVersion,
+		AllImages:     *allImages,
+	}, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "xgpu-agent bootstrap:", err)
+		return 1
+	}
+	return 0
+}
+
+func defaultEnv(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
 }
 
 func logLevel(name string) slog.Level {
