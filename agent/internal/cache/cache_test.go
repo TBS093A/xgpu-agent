@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -148,4 +149,58 @@ func TestD03LRUEvictionProtectsActivelyMountedBlobs(t *testing.T) {
 
 	leaseA.Release()
 	leaseC.Release()
+}
+
+func TestAcquireFilePersistsAcrossRestartAndMaterializesHardlink(t *testing.T) {
+	root := t.TempDir()
+	c1, err := New(root, 4096)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	payload := []byte("safetensors-weights-bytes")
+	key := sha256Hex([]byte("1/ai_models/2/model.safetensors:etag1:25"))
+	downloads := 0
+	fetch := func(_ context.Context, dst string) error {
+		downloads++
+		return os.WriteFile(dst, payload, 0o600)
+	}
+
+	// First acquire: miss -> download -> materialize
+	l1, err := c1.AcquireFile(context.Background(), key, sha256Hex(payload), fetch)
+	if err != nil {
+		t.Fatalf("AcquireFile miss: %v", err)
+	}
+	if l1.Hit || downloads != 1 {
+		t.Fatalf("expected miss with 1 download, got hit=%v downloads=%d", l1.Hit, downloads)
+	}
+	dest := filepath.Join(t.TempDir(), "nested", "model.safetensors")
+	if err := Materialize(l1.Path, dest); err != nil {
+		t.Fatalf("Materialize: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("materialized content mismatch: %q err=%v", got, err)
+	}
+	l1.Release()
+
+	// Re-open cache from same rootDir (simulates agent restart) -> instant hit, 0 downloads!
+	c2, err := New(root, 4096)
+	if err != nil {
+		t.Fatalf("New restart: %v", err)
+	}
+	l2, err := c2.AcquireFile(context.Background(), key, "", fetch)
+	if err != nil {
+		t.Fatalf("AcquireFile after restart: %v", err)
+	}
+	if !l2.Hit || downloads != 1 {
+		t.Fatalf("expected cache hit after restart with 0 new downloads, got hit=%v downloads=%d", l2.Hit, downloads)
+	}
+	l2.Release()
+
+	// Checksum mismatch is rejected and not committed
+	badKey := sha256Hex([]byte("bad-key"))
+	_, err = c2.AcquireFile(context.Background(), badKey, sha256Hex([]byte("different")), fetch)
+	if !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch, got %v", err)
+	}
 }

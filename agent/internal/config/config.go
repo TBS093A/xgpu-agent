@@ -22,6 +22,7 @@ type Config struct {
 	// the node never joins a multi-node gang
 	Address      string
 	WorkDir      string
+	CacheMaxGB   int // local content-addressed model/input cache limit in GiB (0 disables cache)
 	LogFlush     time.Duration
 	KeepWorkDirs bool
 	// execution mode: docker (containers, default for VPS/K8s) | native (direct host process, no Docker) | auto
@@ -79,6 +80,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		Site:             get("XGPU_SITE", ""),
 		Address:          get("XGPU_ADDRESS", ""),
 		WorkDir:          get("XGPU_WORK_DIR", "/var/lib/xgpu-agent"),
+		CacheMaxGB:       r.integer("XGPU_CACHE_MAX_GB", 32, 0),
 		LogFlush:         r.seconds("XGPU_LOG_FLUSH_SECONDS", 1, 0.05),
 		KeepWorkDirs:     boolean(getenv("XGPU_KEEP_WORK_DIRS"), false),
 		Runner:           strings.ToLower(get("XGPU_RUNNER", "docker")),

@@ -119,14 +119,46 @@ func New(rootDir string, maxBytes int64) (*ArtifactCache, error) {
 	if err := os.MkdirAll(stagingDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
 	}
-	return &ArtifactCache{
+	c := &ArtifactCache{
 		rootDir:    rootDir,
 		blobsDir:   blobsDir,
 		stagingDir: stagingDir,
 		maxBytes:   maxBytes,
 		nowFn:      time.Now,
 		entries:    make(map[string]*EntryMeta),
-	}, nil
+	}
+	c.loadExistingBlobs()
+	return c, nil
+}
+
+// loadExistingBlobs indexes verified blobs already on disk so model weights survive agent restarts.
+func (c *ArtifactCache) loadExistingBlobs() {
+	dirEntries, err := os.ReadDir(c.blobsDir)
+	if err != nil {
+		return
+	}
+	for _, de := range dirEntries {
+		if de.IsDir() {
+			continue
+		}
+		key, err := normalizeDigest(de.Name())
+		if err != nil {
+			continue
+		}
+		info, err := de.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+			continue
+		}
+		c.entries[key] = &EntryMeta{
+			Digest:         key,
+			Path:           filepath.Join(c.blobsDir, key),
+			SizeBytes:      info.Size(),
+			Public:         true,
+			AllowedTenants: map[int]struct{}{},
+			LastAccessed:   info.ModTime(),
+		}
+		c.usedBytes += info.Size()
+	}
 }
 
 func normalizeDigest(raw string) (string, error) {
@@ -254,6 +286,151 @@ func (c *ArtifactCache) Acquire(ctx context.Context, req AcquireRequest, fetch F
 	c.entries[digest] = meta
 	c.usedBytes += size
 	return &MountLease{cache: c, Digest: digest, Path: blobPath, Hit: false}, nil
+}
+
+// AcquireFile returns a pinned MountLease for an input identified by a 64-hex cache key.
+// On cache miss, download writes the artifact to a staging path; if expectedSHA256 is non-empty,
+// the downloaded file's SHA-256 is verified before promotion. Cached blobs are stored read-only
+// (0444) so hardlinks into attempt workspaces remain immutable and readable by container UIDs.
+func (c *ArtifactCache) AcquireFile(
+	ctx context.Context,
+	rawKey string,
+	expectedSHA256 string,
+	download func(ctx context.Context, stagingPath string) error,
+) (*MountLease, error) {
+	key, err := normalizeDigest(rawKey)
+	if err != nil {
+		return nil, err
+	}
+	var wantSHA string
+	if strings.TrimSpace(expectedSHA256) != "" {
+		wantSHA, err = normalizeDigest(expectedSHA256)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	c.mu.Lock()
+	if meta, ok := c.entries[key]; ok {
+		if info, statErr := os.Stat(meta.Path); statErr == nil && info.Mode().IsRegular() {
+			meta.ActivePins++
+			meta.LastAccessed = c.nowFn()
+			c.hits++
+			lease := &MountLease{cache: c, Digest: key, Path: meta.Path, Hit: true}
+			c.mu.Unlock()
+			return lease, nil
+		}
+		c.usedBytes -= meta.SizeBytes
+		delete(c.entries, key)
+	}
+	c.misses++
+	c.mu.Unlock()
+
+	if download == nil {
+		return nil, errors.New("download function is required on cache miss")
+	}
+
+	tmpFile, err := os.CreateTemp(c.stagingDir, key+"-*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create staging file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := download(ctx, tmpPath); err != nil {
+		return nil, fmt.Errorf("fetch cached artifact: %w", err)
+	}
+	stat, err := os.Stat(tmpPath)
+	if err != nil {
+		return nil, fmt.Errorf("stat staged artifact: %w", err)
+	}
+	if wantSHA != "" {
+		actual, err := hashFileSHA256(tmpPath)
+		if err != nil {
+			return nil, fmt.Errorf("hash staged artifact: %w", err)
+		}
+		if actual != wantSHA {
+			return nil, fmt.Errorf("%w: expected %s got %s", ErrChecksumMismatch, wantSHA, actual)
+		}
+	}
+	_ = os.Chmod(tmpPath, 0o444)
+
+	size := stat.Size()
+	blobPath := filepath.Join(c.blobsDir, key)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.entries[key]; ok {
+		existing.ActivePins++
+		existing.LastAccessed = c.nowFn()
+		return &MountLease{cache: c, Digest: key, Path: existing.Path, Hit: true}, nil
+	}
+	if err := c.evictLocked(size); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmpPath, blobPath); err != nil {
+		return nil, fmt.Errorf("commit cached blob: %w", err)
+	}
+	cleanupTmp = false
+
+	meta := &EntryMeta{
+		Digest:         key,
+		Path:           blobPath,
+		SizeBytes:      size,
+		Public:         true,
+		AllowedTenants: map[int]struct{}{},
+		LastAccessed:   c.nowFn(),
+		ActivePins:     1,
+	}
+	c.entries[key] = meta
+	c.usedBytes += size
+	return &MountLease{cache: c, Digest: key, Path: blobPath, Hit: false}, nil
+}
+
+func hashFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Materialize places a cached blob at destPath using an instant zero-copy hardlink (NTFS/ext4/xfs),
+// falling back to a streaming copy when src and dest are on different filesystems.
+func Materialize(blobPath, destPath string) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
+		return err
+	}
+	_ = os.Remove(destPath)
+	if err := os.Link(blobPath, destPath); err == nil {
+		return nil
+	}
+	src, err := os.Open(blobPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		_ = os.Remove(destPath)
+		return err
+	}
+	return dst.Close()
 }
 
 // Prefetch warms a blob into the cache without leaving it mounted.

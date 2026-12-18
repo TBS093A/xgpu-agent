@@ -44,9 +44,12 @@ const (
 )
 
 // InputFile is a presigned GET and the absolute path inside the container.
+// Optional CacheKey/SHA256 allow the agent to reuse immutable model/dataset blobs across runs.
 type InputFile struct {
-	URL  string `json:"url"`
-	Path string `json:"path"`
+	URL      string `json:"url"`
+	Path     string `json:"path"`
+	CacheKey string `json:"cache_key,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
 }
 
 // UploadTarget is a presigned POST policy: a multipart form with Fields plus "key" and "file".

@@ -147,7 +147,10 @@ func ExitError(code int) string {
 
 // --- paths ---------------------------------------------------------------------------------
 
-type Download struct{ URL, Dest string }
+type Download struct {
+	URL, Dest, Path  string
+	CacheKey, SHA256 string
+}
 
 type Paths struct {
 	Root      string // <work_dir>/attempt-<id>
@@ -183,7 +186,13 @@ func PlanPaths(a protocol.Assignment, workDir string) (Paths, error) {
 		if err != nil {
 			return Paths{}, err
 		}
-		p.Inputs = append(p.Inputs, Download{URL: input.URL, Dest: dest})
+		p.Inputs = append(p.Inputs, Download{
+			URL:      input.URL,
+			Dest:     dest,
+			Path:     input.Path,
+			CacheKey: input.CacheKey,
+			SHA256:   input.SHA256,
+		})
 	}
 	if a.Outputs.LocalDir != "" {
 		dir, err := ToHost(a.Outputs.LocalDir, p.Work)
