@@ -14,6 +14,8 @@ const (
 // workloads (batch-inference, inference-server, image-generation, lora-finetune, pytorch-ddp,
 // diloco). Kept in exact lockstep with images/inference/requirements.txt (verified by unit test).
 var DefaultAIPackages = []string{
+	"torchvision==0.20.1",
+	"torchaudio==2.5.1",
 	"transformers==5.5.4",
 	"tokenizers==0.22.2",
 	"diffusers==0.37.0",
