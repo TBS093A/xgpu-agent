@@ -2,6 +2,8 @@
 # transformers' pipelines (batch-inference): text (feature-extraction), speech (Whisper), vision
 # (image-to-text, image-classification); diffusers (image-generation): SD, SDXL, Flux.
 # peft + trl + datasets (lora-finetune): LoRA/QLoRA SFT and DPO adapters; bitsandbytes: 4-bit base models (CUDA only).
+torchvision==0.20.1
+torchaudio==2.5.1
 transformers==5.5.4
 tokenizers==0.22.2
 diffusers==0.37.0
