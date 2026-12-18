@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/attempt"
+	"github.com/TBS093A/xgpu-agent/agent/internal/cache"
 	"github.com/TBS093A/xgpu-agent/agent/internal/config"
 	"github.com/TBS093A/xgpu-agent/agent/internal/progress"
 	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
@@ -46,6 +47,7 @@ type Execution struct {
 	backend    Backend
 	runner     runner.Runner
 	transfer   transfer.Transfer
+	cache      *cache.ArtifactCache
 	session    *TransferSession
 	slots      int // attempt containers sharing the host when this one starts
 	finalTries int
@@ -74,7 +76,7 @@ type Execution struct {
 func newExecution(a protocol.Assignment, d deps, slots int) *Execution {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Execution{
-		assignment: a, config: d.config, backend: d.backend, runner: d.runner, transfer: d.transfer,
+		assignment: a, config: d.config, backend: d.backend, runner: d.runner, transfer: d.transfer, cache: d.cache,
 		session: newTransferSession(a, d.backend, d.transfer, d.now),
 		slots:   slots, finalTries: 8, retryDelay: time.Second, now: d.now,
 		state:       attempt.NewState(a.AttemptID),
@@ -272,7 +274,31 @@ func (e *Execution) run(paths attempt.Paths) error {
 			return err
 		}
 	}
+	var leases []*cache.MountLease
+	defer func() {
+		for _, lease := range leases {
+			lease.Release()
+		}
+	}()
 	for idx, input := range paths.Inputs {
+		cacheKey := input.SHA256
+		if cacheKey == "" {
+			cacheKey = input.CacheKey
+		}
+		if e.cache != nil && cacheKey != "" {
+			lease, err := e.cache.AcquireFile(e.ctx, cacheKey, input.SHA256, func(ctx context.Context, dst string) error {
+				return e.session.Download(ctx, idx, input.URL, dst)
+			})
+			if err != nil {
+				return e.stoppedOr(err)
+			}
+			leases = append(leases, lease)
+			if err := cache.Materialize(lease.Path, input.Dest); err != nil {
+				return e.stoppedOr(err)
+			}
+			slog.Info("input materialized", "attempt", e.ID(), "path", input.Path, "cache_hit", lease.Hit)
+			continue
+		}
 		if err := e.session.Download(e.ctx, idx, input.URL, input.Dest); err != nil {
 			return e.stoppedOr(err)
 		}

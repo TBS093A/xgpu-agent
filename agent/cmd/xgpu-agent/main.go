@@ -12,11 +12,13 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/agent"
+	"github.com/TBS093A/xgpu-agent/agent/internal/cache"
 	"github.com/TBS093A/xgpu-agent/agent/internal/config"
 	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 	"github.com/TBS093A/xgpu-agent/agent/internal/pyenv"
@@ -167,6 +169,14 @@ func run() int {
 	client := protocol.NewClient(cfg.BackendURL, cfg.ServerToken, 60*time.Second)
 	metrics := &sysinfo.Metrics{}
 	a := agent.New(cfg, client, execRunner, transfer.NewHTTP(), sysinfo.Inventory, metrics.Collect)
+	if cfg.CacheMaxGB > 0 {
+		artCache, err := cache.New(filepath.Join(cfg.WorkDir, "cache"), int64(cfg.CacheMaxGB)<<30)
+		if err != nil {
+			slog.Warn("artifact cache disabled", "error", err)
+		} else {
+			a.SetCache(artCache)
+		}
+	}
 	a.Version, a.RunnerMode = version, runnerMode
 	a.Usage = usage.NewSampler()
 	if err := a.Run(ctx); err != nil {

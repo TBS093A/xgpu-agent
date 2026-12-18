@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TBS093A/xgpu-agent/agent/internal/cache"
 	"github.com/TBS093A/xgpu-agent/agent/internal/config"
 	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 	"github.com/TBS093A/xgpu-agent/agent/internal/runner"
@@ -31,6 +32,7 @@ type deps struct {
 	backend  Backend
 	runner   runner.Runner
 	transfer transfer.Transfer
+	cache    *cache.ArtifactCache
 	now      func() time.Time
 }
 
@@ -67,6 +69,11 @@ func New(c config.Config, backend Backend, r runner.Runner, t transfer.Transfer,
 		wake:       make(chan struct{}, 1),
 		interval:   5 * time.Second,
 	}
+}
+
+// SetCache attaches a persistent local artifact cache for reusing immutable model/dataset inputs.
+func (a *Agent) SetCache(c *cache.ArtifactCache) {
+	a.cache = c
 }
 
 func optional(value string) *string {
