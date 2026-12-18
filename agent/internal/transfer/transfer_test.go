@@ -2,13 +2,16 @@ package transfer
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
@@ -120,5 +123,90 @@ func TestARenameStillBlockedGivesUp(t *testing.T) {
 	t.Cleanup(func() { rename = os.Rename })
 	if err := renameSettled(context.Background(), "a.part", "a", 4, 0); err == nil || calls != 4 {
 		t.Fatalf("err %v after %d calls", err, calls)
+	}
+}
+
+func TestDownloadResumesPartialFileWithRangeHeader(t *testing.T) {
+	const payload = "0123456789abcdefghij"
+	var calls atomic.Int32
+	var sawRange atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			// Write first 10 bytes then hijack/close connection mid-body to simulate WAN drop.
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(payload[:10]))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		}
+		rng := r.Header.Get("Range")
+		sawRange.Store(rng)
+		if rng != "bytes=10-" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 10-%d/%d", len(payload)-1, len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte(payload[10:]))
+	}))
+	defer server.Close()
+
+	dest := filepath.Join(t.TempDir(), "model.safetensors")
+	client := NewHTTP()
+	client.StallTimeout = 5 * time.Second
+	if err := client.Download(context.Background(), server.URL+"/weights", dest); err != nil {
+		t.Fatalf("expected Range resume to succeed: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != payload {
+		t.Fatalf("got %q want %q", got, payload)
+	}
+	if calls.Load() != 2 || sawRange.Load() != "bytes=10-" {
+		t.Fatalf("expected 2 calls with Range=bytes=10-, got calls=%d range=%v", calls.Load(), sawRange.Load())
+	}
+}
+
+func TestDownloadAbortsOnStallAndRetries(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("abc"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("fresh-complete"))
+	}))
+	defer server.Close()
+
+	dest := filepath.Join(t.TempDir(), "weights.bin")
+	client := NewHTTP()
+	client.StallTimeout = 80 * time.Millisecond
+	if err := client.Download(context.Background(), server.URL+"/stalled", dest); err != nil {
+		t.Fatalf("expected stall retry to succeed: %v", err)
+	}
+	got, _ := os.ReadFile(dest)
+	if !strings.Contains(string(got), "fresh-complete") || calls.Load() != 2 {
+		t.Fatalf("got %q calls=%d", got, calls.Load())
 	}
 }
