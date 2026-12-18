@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,12 +50,28 @@ func FormFields(target protocol.UploadTarget, key string) map[string]string {
 }
 
 type HTTP struct {
-	Client  *http.Client
-	Retries int
+	Client       *http.Client
+	Retries      int
+	StallTimeout time.Duration
 }
 
+// NewHTTP builds a transfer client tuned for multi-GB model/dataset artifacts:
+// transport-level connect/TLS/header timeouts protect against hung servers without
+// imposing a hard wall-clock ceiling on streaming large bodies, while StallTimeout
+// aborts stalled streams so Range-based retries can resume cleanly.
 func NewHTTP() *HTTP {
-	return &HTTP{Client: &http.Client{Timeout: 10 * time.Minute}, Retries: 3}
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   30 * time.Second,
+		ResponseHeaderTimeout: 2 * time.Minute,
+		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     true,
+	}
+	return &HTTP{
+		Client:       &http.Client{Transport: transport},
+		Retries:      5,
+		StallTimeout: 2 * time.Minute,
+	}
 }
 
 // retry runs send until it succeeds, fails with a 4xx, or used up the retries.
@@ -96,7 +113,8 @@ func (t *HTTP) Download(ctx context.Context, url, dest string) error {
 			return renameSettled(ctx, partial, dest, renameAttempts, renamePause)
 		}
 		var statusErr *HTTPStatusError
-		if try >= t.Retries || ctx.Err() != nil || (errors.As(err, &statusErr) && statusErr.Status < 500) {
+		nonRetryable4xx := errors.As(err, &statusErr) && statusErr.Status < 500 && statusErr.Status != http.StatusRequestedRangeNotSatisfiable
+		if try >= t.Retries || ctx.Err() != nil || nonRetryable4xx {
 			_ = os.Remove(partial)
 			return fmt.Errorf("%s failed: %w", what, err)
 		}
@@ -130,27 +148,84 @@ func renameSettled(ctx context.Context, from, to string, attempts int, pause tim
 }
 
 func (t *HTTP) download(ctx context.Context, url, partial string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	var offset int64
+	if info, err := os.Stat(partial); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		offset = info.Size()
+	}
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
+	}
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
 	resp, err := t.Client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
+		_ = os.Remove(partial)
+		return fmt.Errorf("range resume reset: %w", &HTTPStatusError{Status: resp.StatusCode})
+	}
 	if resp.StatusCode >= 300 {
 		return &HTTPStatusError{Status: resp.StatusCode}
 	}
-	file, err := os.Create(partial)
+
+	var file *os.File
+	if offset > 0 && resp.StatusCode == http.StatusPartialContent {
+		file, err = os.OpenFile(partial, os.O_WRONLY|os.O_APPEND, 0o644)
+	} else {
+		file, err = os.Create(partial)
+	}
 	if err != nil {
 		return err
 	}
-	if _, err = io.Copy(file, resp.Body); err != nil {
+	if err = copyWithStallWatchdog(reqCtx, cancel, file, resp.Body, t.StallTimeout); err != nil {
 		file.Close()
 		return err
 	}
 	return file.Close()
+}
+
+// copyWithStallWatchdog streams src to dst and cancels the request if zero bytes arrive
+// for stallTimeout (disabled when stallTimeout <= 0).
+func copyWithStallWatchdog(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	dst io.Writer,
+	src io.Reader,
+	stallTimeout time.Duration,
+) error {
+	if stallTimeout <= 0 {
+		_, err := io.Copy(dst, src)
+		return err
+	}
+	timer := time.AfterFunc(stallTimeout, cancel)
+	defer timer.Stop()
+	buf := make([]byte, 256*1024)
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			timer.Reset(stallTimeout)
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if rerr == io.EOF {
+			return nil
+		}
+		if rerr != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("download stalled or cancelled: %w", rerr)
+			}
+			return rerr
+		}
+	}
 }
 
 func (t *HTTP) Upload(ctx context.Context, target protocol.UploadTarget, key, source string) error {

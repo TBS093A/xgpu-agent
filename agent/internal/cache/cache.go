@@ -217,6 +217,7 @@ func (c *ArtifactCache) Acquire(ctx context.Context, req AcquireRequest, fetch F
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
+			_ = os.Chmod(tmpPath, 0o644)
 			_ = os.Remove(tmpPath)
 		}
 	}()
@@ -339,6 +340,7 @@ func (c *ArtifactCache) AcquireFile(
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
+			_ = os.Chmod(tmpPath, 0o644)
 			_ = os.Remove(tmpPath)
 		}
 	}()
@@ -482,6 +484,8 @@ func (c *ArtifactCache) evictLocked(incomingBytes int64) error {
 		if c.usedBytes+incomingBytes <= c.maxBytes {
 			break
 		}
+		// Cached blobs are 0444; Windows refuses os.Remove on read-only files without restoring write bit.
+		_ = os.Chmod(victim.Path, 0o644)
 		_ = os.Remove(victim.Path)
 		delete(c.entries, victim.Digest)
 		c.usedBytes -= victim.SizeBytes
