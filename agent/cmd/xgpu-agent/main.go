@@ -179,6 +179,22 @@ func run() int {
 	}
 	a.Version, a.RunnerMode = version, runnerMode
 	a.Usage = usage.NewSampler()
+	a.Networks = func() []protocol.NetworkInterface {
+		raw := sysinfo.NetworkInterfaces()
+		out := make([]protocol.NetworkInterface, 0, len(raw))
+		for _, nic := range raw {
+			out = append(out, protocol.NetworkInterface{
+				Name:      nic.Name,
+				IP:        nic.IP,
+				CIDR:      nic.CIDR,
+				Subnet:    nic.Subnet,
+				Kind:      nic.Kind,
+				SpeedMbps: nic.SpeedMbps,
+				IsPrivate: nic.IsPrivate,
+			})
+		}
+		return out
+	}
 	if err := a.Run(ctx); err != nil {
 		slog.Error(err.Error() + ": check XGPU_SERVER_TOKEN")
 		return 2

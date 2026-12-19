@@ -94,11 +94,25 @@ type Allocation struct {
 	RAMMB    int      `json:"ram_mb,omitempty"`
 }
 
+// NetworkInterface describes one active IPv4 host interface reported to the backend so it can
+// discover shared LAN/RDMA/overlay fabrics and pick the fastest interconnect automatically.
+type NetworkInterface struct {
+	Name      string `json:"name"`
+	IP        string `json:"ip"`
+	CIDR      string `json:"cidr"`
+	Subnet    string `json:"subnet"`
+	Kind      string `json:"kind"`
+	SpeedMbps int    `json:"speed_mbps,omitempty"`
+	IsPrivate bool   `json:"is_private"`
+}
+
 // Network of an attempt that leaves the sandbox. Mode "site": a multi-node gang whose ranks reach
-// each other over the site overlay. "internet": outbound access (ci-runner), if the node allows it.
+// each other over the site overlay or shared fabric. "internet": outbound access (ci-runner).
 type Network struct {
-	Mode  string `json:"mode"`
-	Ports []int  `json:"ports"`
+	Mode        string `json:"mode"`
+	Ports       []int  `json:"ports"`
+	Interface   string `json:"interface,omitempty"`
+	BindAddress string `json:"bind_address,omitempty"`
 }
 
 // Relay makes the attempt an inference endpoint replica: the agent writes each claimed request
@@ -364,13 +378,14 @@ type Answer struct {
 
 // SelfPayload is the body of PUT /self. GPU entries need "memory" in MiB: the scheduler filters on it.
 type SelfPayload struct {
-	GPU          []map[string]any  `json:"gpu"`
-	CPU          map[string]any    `json:"cpu"`
-	RAM          string            `json:"ram"`
-	Capabilities []string          `json:"capabilities"`
-	Site         *string           `json:"site"`
-	Labels       map[string]string `json:"labels"`
-	Address      *string           `json:"address"`
+	GPU               []map[string]any   `json:"gpu"`
+	CPU               map[string]any     `json:"cpu"`
+	RAM               string             `json:"ram"`
+	Capabilities      []string           `json:"capabilities"`
+	Site              *string            `json:"site"`
+	Labels            map[string]string  `json:"labels"`
+	Address           *string            `json:"address"`
+	NetworkInterfaces []NetworkInterface `json:"network_interfaces,omitempty"`
 	// AgentVersion (the release, e.g. 0.5.0) and Runner (docker | native) say what runs on the
 	// node, so operators see an agent that was not updated.
 	AgentVersion string `json:"agent_version,omitempty"`

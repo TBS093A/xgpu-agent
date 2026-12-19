@@ -43,6 +43,8 @@ type Agent struct {
 	// Usage adds each running attempt's CPU, RAM and GPU memory to the heartbeat metrics
 	// ("attempts", keyed by attempt id). Nil reports none.
 	Usage UsageSampler
+	// Networks discovers active host NICs for PUT /self fabric matching; nil skips discovery (tests).
+	Networks func() []protocol.NetworkInterface
 
 	mu         sync.Mutex
 	slots      *slots.Slots // sized by the backend (tasks_limit) on registration and every heartbeat
@@ -89,14 +91,31 @@ func (a *Agent) Register(ctx context.Context) (protocol.SelfResponse, error) {
 	if len(labels) == 0 {
 		labels = nil
 	}
+	var ifaces []protocol.NetworkInterface
+	if a.Networks != nil {
+		ifaces = a.Networks()
+	}
+	addr := a.config.Address
+	if addr == "" {
+		for _, nic := range ifaces {
+			if nic.Kind != "virtual" && nic.IP != "" {
+				addr = nic.IP
+				break
+			}
+		}
+		if addr != "" {
+			a.config.Address = addr
+		}
+	}
 	result, err := a.backend.UpdateSelf(ctx, protocol.SelfPayload{
 		GPU: gpus, CPU: cpu, RAM: ram,
-		Capabilities: a.config.Capabilities,
-		Site:         optional(a.config.Site),
-		Labels:       labels,
-		Address:      optional(a.config.Address),
-		AgentVersion: a.Version,
-		Runner:       a.RunnerMode,
+		Capabilities:      a.config.Capabilities,
+		Site:              optional(a.config.Site),
+		Labels:            labels,
+		Address:           optional(addr),
+		NetworkInterfaces: ifaces,
+		AgentVersion:      a.Version,
+		Runner:            a.RunnerMode,
 	})
 	if err != nil {
 		return result, err
@@ -107,7 +126,7 @@ func (a *Agent) Register(ctx context.Context) (protocol.SelfResponse, error) {
 	}
 	limit := a.slots.Limit
 	a.mu.Unlock()
-	slog.Info("registered", "server", result.ServerID, "capabilities", result.Capabilities, "gpus", len(gpus), "tasks_limit", limit)
+	slog.Info("registered", "server", result.ServerID, "capabilities", result.Capabilities, "gpus", len(gpus), "nics", len(ifaces), "address", addr, "tasks_limit", limit)
 	return result, nil
 }
 
