@@ -317,6 +317,18 @@ func TestAGangRunsOnTheGangNetworkAndBindsNCCLToTheOverlay(t *testing.T) {
 	}
 }
 
+func TestAGangUsesBackendDiscoveredFabricAddressAndInterface(t *testing.T) {
+	h := newHarness(t, runnerOf(script{}))
+	h.run(t, assignmentWith(t, map[string]any{
+		"network":    map[string]any{"mode": "site", "interface": "eth10g", "bind_address": "10.0.10.2"},
+		"group_size": 2,
+	}))
+	spec := h.runner.started()[0].spec
+	if spec.Network != "host" || spec.Env["NCCL_SOCKET_IFNAME"] != "eth10g" || spec.Env["GLOO_SOCKET_IFNAME"] != "eth10g" || spec.Env["XGPU_BIND_ADDRESS"] != "10.0.10.2" {
+		t.Fatalf("spec %+v", spec)
+	}
+}
+
 func TestAGangOnANodeWithoutAnAddressFailsBeforeStarting(t *testing.T) {
 	h := newHarness(t, runnerOf(script{}))
 	if phase := h.run(t, assignmentWith(t, map[string]any{"network": map[string]any{"mode": "site"}})); phase != attempt.Failed {

@@ -446,12 +446,19 @@ func (e *Execution) network(spec *sandbox.Spec) error {
 	}
 	switch n.Mode {
 	case "site":
-		if e.config.Address == "" {
+		if e.config.Address == "" && n.BindAddress == "" {
 			return errors.New("a multi-node gang needs the node's site address (XGPU_ADDRESS)")
 		}
 		spec.Network, spec.ShmSize = e.config.GangNetwork, e.config.GangShmSize
-		// NCCL and gloo bind to the overlay NIC when the operator names it (the host has several)
-		if ifname := e.config.NCCLSocketIfname; ifname != "" {
+		if n.BindAddress != "" {
+			spec.Env["XGPU_BIND_ADDRESS"] = n.BindAddress
+		}
+		// NCCL and gloo bind to the operator-configured NIC, or the backend-selected fastest fabric NIC.
+		ifname := e.config.NCCLSocketIfname
+		if ifname == "" {
+			ifname = n.Interface
+		}
+		if ifname != "" {
 			spec.Env["NCCL_SOCKET_IFNAME"], spec.Env["GLOO_SOCKET_IFNAME"] = ifname, ifname
 		}
 		return nil
