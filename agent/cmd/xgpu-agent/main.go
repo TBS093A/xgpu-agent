@@ -128,6 +128,7 @@ func selectRunner(cfg config.Config, policy sandbox.Policy) (runner.Runner, stri
 	if mode == "native" {
 		native := runner.NewNative(policy, cfg.NativeTools)
 		native.EnablePython(cfg.WorkDir)
+		native.EnableTools(cfg.WorkDir)
 		return native, "native"
 	}
 	return runner.NewDocker(policy, cfg.Docker), "docker"

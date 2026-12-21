@@ -15,6 +15,7 @@ const (
 	ProvisionPythonRuntime = "python_runtime"
 	ProvisionDockerImage   = "docker_image"
 	ProvisionVerifyTools   = "verify_tools"
+	ProvisionInstallTools  = "install_tools"
 )
 
 // ProvisionRequest describes a structured, non-shell runtime/package/image provisioning task.
@@ -63,6 +64,11 @@ func (n *Native) Provision(ctx context.Context, req ProvisionRequest, out io.Wri
 			if name == "" {
 				continue
 			}
+			if isPython(name) && n.Python != nil {
+				found[name] = "managed-uv-pyenv"
+				fmt.Fprintf(out, "xgpu-agent: verified tool %q -> managed uv python environment\n", name)
+				continue
+			}
 			exe, err := n.resolveExecutable(name, nil)
 			if err != nil {
 				missing = append(missing, name)
@@ -78,8 +84,51 @@ func (n *Native) Provision(ctx context.Context, req ProvisionRequest, out io.Wri
 		}
 		return result, nil
 
+	case ProvisionInstallTools:
+		if len(req.Tools) == 0 {
+			return nil, errors.New("native runner: install_tools directive requires at least one tool name")
+		}
+		installer := n.ToolInstaller
+		if installer == nil && strings.TrimSpace(n.ToolsDir) != "" {
+			installer = &ToolInstaller{Root: n.ToolsDir}
+		}
+		resolved := map[string]string{}
+		var installed, alreadyPresent []string
+		for _, raw := range req.Tools {
+			name := strings.ToLower(strings.TrimSpace(raw))
+			if name == "" {
+				continue
+			}
+			if !IsInstallableTool(name) {
+				return map[string]any{"runner": "native", "tools": resolved},
+					fmt.Errorf("tool %q cannot be installed remotely (allowed: blender, ffmpeg)", raw)
+			}
+			if exe, err := n.resolveExecutable(name, nil); err == nil {
+				resolved[name] = exe
+				alreadyPresent = append(alreadyPresent, name)
+				fmt.Fprintf(out, "xgpu-agent: tool %q already installed -> %s\n", name, exe)
+				continue
+			}
+			if installer == nil {
+				return map[string]any{"runner": "native", "tools": resolved},
+					errors.New("native runner: managed tool installation directory is not configured on this node")
+			}
+			exe, err := installer.Install(ctx, name, out)
+			if err != nil {
+				return map[string]any{"runner": "native", "tools": resolved, "installed": installed}, err
+			}
+			resolved[name] = exe
+			installed = append(installed, name)
+		}
+		return map[string]any{
+			"runner":          "native",
+			"tools":           resolved,
+			"installed":       installed,
+			"already_present": alreadyPresent,
+		}, nil
+
 	case ProvisionDockerImage:
-		return nil, errors.New("native runner cannot pull docker images; send python_runtime or verify_tools instead")
+		return nil, errors.New("native runner cannot pull docker images; send python_runtime, install_tools, or verify_tools instead")
 
 	default:
 		return nil, fmt.Errorf("unsupported provision kind %q", req.Kind)
@@ -98,6 +147,28 @@ func (d *Docker) Provision(ctx context.Context, req ProvisionRequest, out io.Wri
 		}
 		fmt.Fprintln(out, "xgpu-agent: docker runner uses container images; skipping native uv venv provisioning")
 		return map[string]any{"runner": "docker", "skipped": true}, nil
+
+	case ProvisionInstallTools:
+		if len(req.Tools) == 0 {
+			return nil, errors.New("docker runner: install_tools directive requires at least one tool name")
+		}
+		pulled := map[string]string{}
+		for _, raw := range req.Tools {
+			name := strings.ToLower(strings.TrimSpace(raw))
+			if name == "" {
+				continue
+			}
+			img, ok := WorkloadImageForTool(name)
+			if !ok {
+				return map[string]any{"runner": "docker", "images": pulled},
+					fmt.Errorf("tool %q has no mapped workload image (allowed: blender, ffmpeg)", raw)
+			}
+			if _, err := d.pullImage(ctx, img, out); err != nil {
+				return map[string]any{"runner": "docker", "images": pulled}, err
+			}
+			pulled[name] = img
+		}
+		return map[string]any{"runner": "docker", "images": pulled}, nil
 
 	case ProvisionVerifyTools:
 		fmt.Fprintln(out, "xgpu-agent: docker runner runs tools inside workload images; verifying docker CLI")
