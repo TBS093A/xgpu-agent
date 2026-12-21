@@ -101,6 +101,7 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 		}
 		slog.Info("starting native process", "exe", exe, "command", summarizeCommand(exe, args))
 		cmd := exec.Command(exe, args...)
+		prepareNativeCmd(cmd)
 		if len(mounts) > 0 {
 			// Use the shortest container mount (typically /work) as the process working directory.
 			cmd.Dir = mounts[len(mounts)-1].Host
@@ -431,7 +432,7 @@ func (h *nativeHandle) StopWithGrace(grace time.Duration) {
 			_ = os.WriteFile(h.stopFile, []byte("stop\n"), 0o600)
 		}
 		if p := h.process(); p != nil {
-			_ = p.Signal(os.Interrupt) // works on Unix; Windows workloads observe XGPU_STOP_FILE
+			interruptProcessTree(p) // signals process group on Unix; Windows workloads observe XGPU_STOP_FILE
 		}
 		timeout := grace
 		if timeout <= 0 {
@@ -444,7 +445,7 @@ func (h *nativeHandle) StopWithGrace(grace time.Duration) {
 		case <-h.done:
 		case <-time.After(timeout):
 			if p := h.process(); p != nil {
-				_ = p.Kill()
+				killProcessTree(p)
 			}
 			<-h.done
 		}

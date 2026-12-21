@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -244,5 +245,34 @@ func TestIsTorchrunAndPrependPathDir(t *testing.T) {
 	added := prependPathDir([]string{"HOME=/tmp"}, "/venv/bin")
 	if !strings.Contains(strings.Join(added, "\n"), "PATH=/venv/bin") {
 		t.Fatalf("expected PATH created when missing, got %v", added)
+	}
+}
+
+func TestNativeStopKillsSpawnedChildProcessTree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell child-tree test")
+	}
+	n := &Native{StopTimeout: 200 * time.Millisecond}
+	handle, err := n.Start(context.Background(), sandbox.Spec{
+		Command: []string{"sh", "-c", "sleep 30 & echo ready; wait"},
+		Mounts:  []sandbox.Mount{{Host: t.TempDir(), Container: "/work"}},
+	})
+	if err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	// Wait for child to spawn before stopping
+	select {
+	case line := <-handle.Lines():
+		if line != "ready" {
+			t.Fatalf("unexpected first line: %q", line)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ready line")
+	}
+
+	start := time.Now()
+	handle.Stop()
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("Stop hung waiting on orphaned child: %v", elapsed)
 	}
 }
