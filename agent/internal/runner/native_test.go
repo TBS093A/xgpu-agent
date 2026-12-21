@@ -276,3 +276,31 @@ func TestNativeStopKillsSpawnedChildProcessTree(t *testing.T) {
 		t.Fatalf("Stop hung waiting on orphaned child: %v", elapsed)
 	}
 }
+
+func TestDiscoverToolInCandidatesPrefersNewestVersion(t *testing.T) {
+	root := t.TempDir()
+	oldDir := filepath.Join(root, "Blender 4.1")
+	newDir := filepath.Join(root, "Blender 4.3")
+	for _, dir := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "blender.exe"), []byte("exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := discoverToolInCandidates("blender", []string{filepath.Join(root, "Blender *", "blender.exe")})
+	want := filepath.Join(newDir, "blender.exe")
+	if got != want {
+		t.Fatalf("expected newest blender %q, got %q", want, got)
+	}
+	globs := defaultToolGlobs("ffmpeg", "windows", func(k string) string {
+		if k == "LOCALAPPDATA" {
+			return `C:\Users\alice\AppData\Local`
+		}
+		return ""
+	})
+	if len(globs) == 0 || !strings.Contains(strings.Join(globs, "\n"), "WinGet") {
+		t.Fatalf("expected WinGet discovery globs for windows ffmpeg, got %v", globs)
+	}
+}

@@ -1,0 +1,101 @@
+package runner
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+)
+
+// discoverToolExecutable searches well-known standard installation paths when a native host tool
+// (such as Blender or FFmpeg installed via winget, official installers, or Homebrew) is not yet
+// present on the agent process's PATH.
+func discoverToolExecutable(base string) string {
+	return discoverToolInCandidates(base, defaultToolGlobs(base, runtime.GOOS, os.Getenv))
+}
+
+func defaultToolGlobs(base, goos string, getenv func(string) string) []string {
+	name := strings.ToLower(strings.TrimSpace(base))
+	switch goos {
+	case "windows":
+		programFiles := getenv("ProgramFiles")
+		if programFiles == "" {
+			programFiles = `C:\Program Files`
+		}
+		localAppData := getenv("LOCALAPPDATA")
+		programData := getenv("ProgramData")
+		if programData == "" {
+			programData = `C:\ProgramData`
+		}
+		var globs []string
+		if localAppData != "" {
+			globs = append(globs, filepath.Join(localAppData, "Microsoft", "WinGet", "Links", name+".exe"))
+		}
+		switch name {
+		case "blender":
+			globs = append(globs,
+				filepath.Join(programFiles, "Blender Foundation", "Blender *", "blender.exe"),
+				filepath.Join(programFiles, "Blender Foundation", "Blender", "blender.exe"),
+			)
+			if localAppData != "" {
+				globs = append(globs,
+					filepath.Join(localAppData, "Programs", "Blender Foundation", "Blender *", "blender.exe"),
+					filepath.Join(localAppData, "Microsoft", "WinGet", "Packages", "BlenderFoundation.Blender*", "*", "blender.exe"),
+				)
+			}
+		case "ffmpeg":
+			if localAppData != "" {
+				globs = append(globs,
+					filepath.Join(localAppData, "Microsoft", "WinGet", "Packages", "*FFmpeg*", "*", "bin", "ffmpeg.exe"),
+				)
+			}
+			globs = append(globs,
+				`C:\ffmpeg\bin\ffmpeg.exe`,
+				filepath.Join(programFiles, "ffmpeg", "bin", "ffmpeg.exe"),
+				filepath.Join(programData, "chocolatey", "bin", "ffmpeg.exe"),
+			)
+		}
+		return globs
+
+	case "darwin":
+		switch name {
+		case "blender":
+			return []string{"/Applications/Blender.app/Contents/MacOS/Blender"}
+		case "ffmpeg":
+			return []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"}
+		}
+
+	default:
+		switch name {
+		case "blender":
+			return []string{"/usr/local/bin/blender", "/usr/bin/blender", "/snap/bin/blender"}
+		case "ffmpeg":
+			return []string{"/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg", "/snap/bin/ffmpeg"}
+		}
+	}
+	return nil
+}
+
+func discoverToolInCandidates(_ string, patterns []string) string {
+	for _, pattern := range patterns {
+		if strings.TrimSpace(pattern) == "" {
+			continue
+		}
+		matches, err := filepath.Glob(pattern)
+		if err != nil || len(matches) == 0 {
+			if info, statErr := os.Stat(pattern); statErr == nil && !info.IsDir() {
+				return pattern
+			}
+			continue
+		}
+		// Prefer newest version directory when multiple installs match (e.g. Blender 4.3 over 4.2).
+		sort.Slice(matches, func(i, j int) bool { return matches[i] > matches[j] })
+		for _, match := range matches {
+			if info, statErr := os.Stat(match); statErr == nil && !info.IsDir() {
+				return match
+			}
+		}
+	}
+	return ""
+}

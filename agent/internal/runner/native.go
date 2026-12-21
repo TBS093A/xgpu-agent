@@ -34,6 +34,11 @@ type Native struct {
 	// Python builds the environments of commands that start python and carry a runtime (AI
 	// workloads); nil runs the host's python as it is. See EnablePython.
 	Python *pyenv.Manager
+	// ToolsDir is the root under the agent's WorkDir where remotely provisioned native tools
+	// (blender, ffmpeg) are installed and discovered without administrator privileges.
+	ToolsDir string
+	// ToolInstaller performs remote native tool installations when ToolsDir is configured.
+	ToolInstaller *ToolInstaller
 }
 
 // NewNative constructs a Native host process runner (no Docker required).
@@ -46,8 +51,17 @@ func NewNative(policy sandbox.Policy, tools map[string]string) *Native {
 		Policy:      policy,
 		Tools:       normalized,
 		StopTimeout: 10 * time.Second,
-		LookPath:    exec.LookPath,
 	}
+}
+
+// EnableTools configures the managed directory under <workDir>/tools where remotely provisioned
+// host tools (blender, ffmpeg) are installed and automatically discovered.
+func (n *Native) EnableTools(workDir string) {
+	if strings.TrimSpace(workDir) == "" {
+		return
+	}
+	n.ToolsDir = filepath.Join(workDir, "tools")
+	n.ToolInstaller = &ToolInstaller{Root: n.ToolsDir}
 }
 
 // ContainerUser returns nil because native processes always run as the agent's OS user.
@@ -232,6 +246,14 @@ func (n *Native) resolveExecutable(raw string, mounts []sandbox.Mount) (string, 
 	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(raw), ".exe") {
 		if found, err := look(raw + ".exe"); err == nil {
 			return found, nil
+		}
+	}
+	if managed := findManagedTool(n.ToolsDir, base); managed != "" {
+		return managed, nil
+	}
+	if n.LookPath == nil {
+		if discovered := discoverToolExecutable(base); discovered != "" {
+			return discovered, nil
 		}
 	}
 	if storeAlias {

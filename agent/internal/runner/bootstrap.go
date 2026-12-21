@@ -11,11 +11,30 @@ import (
 
 // CoreWorkloadImages are the GHCR images required by all standard xgpu workloads in Docker mode.
 // Matches xgpu-backend config.py defaults.
+const (
+	CoreInferenceImage   = "ghcr.io/tbs093a/xgpu-inference:4"
+	CoreBlenderImage     = "ghcr.io/tbs093a/xgpu-blender:4.2.23"
+	CoreFFmpegImage      = "ghcr.io/tbs093a/xgpu-ffmpeg:6.1"
+	CoreGLTFPreviewImage = "ghcr.io/tbs093a/xgpu-gltf-preview:0.1.0"
+)
+
 var CoreWorkloadImages = []string{
-	"ghcr.io/tbs093a/xgpu-inference:4",
-	"ghcr.io/tbs093a/xgpu-blender:4.2.23",
-	"ghcr.io/tbs093a/xgpu-ffmpeg:6.1",
-	"ghcr.io/tbs093a/xgpu-gltf-preview:0.1.0",
+	CoreInferenceImage,
+	CoreBlenderImage,
+	CoreFFmpegImage,
+	CoreGLTFPreviewImage,
+}
+
+// WorkloadImageForTool maps an installable tool name to its Docker workload container image.
+func WorkloadImageForTool(tool string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "blender":
+		return CoreBlenderImage, true
+	case "ffmpeg":
+		return CoreFFmpegImage, true
+	default:
+		return "", false
+	}
 }
 
 // OptionalWorkloadImages are additional images for photogrammetry and CI-runner workloads.
