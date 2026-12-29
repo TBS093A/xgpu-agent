@@ -39,6 +39,67 @@ type Transfer interface {
 	Put(ctx context.Context, url, source string) error
 }
 
+// ProgressFunc reports cumulative bytes downloaded and total expected bytes (-1 when unknown).
+type ProgressFunc func(downloaded, total int64)
+
+type progressCtxKey struct{}
+
+// WithProgress attaches a download progress callback to ctx without altering the Transfer interface.
+func WithProgress(ctx context.Context, fn ProgressFunc) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, progressCtxKey{}, fn)
+}
+
+func progressFromContext(ctx context.Context) ProgressFunc {
+	if fn, ok := ctx.Value(progressCtxKey{}).(ProgressFunc); ok {
+		return fn
+	}
+	return nil
+}
+
+type progressReader struct {
+	src        io.Reader
+	downloaded int64
+	total      int64
+	fn         ProgressFunc
+	minStep    time.Duration
+	lastEmit   time.Time
+	lastPct    int
+}
+
+func (r *progressReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	if n > 0 {
+		r.downloaded += int64(n)
+		r.maybeEmit(false)
+	}
+	if err == io.EOF {
+		r.maybeEmit(true)
+	}
+	return n, err
+}
+
+func (r *progressReader) maybeEmit(force bool) {
+	now := time.Now()
+	pct := -1
+	if r.total > 0 {
+		pct = int(min(100, (r.downloaded*100)/r.total))
+	}
+	if !force {
+		pctJump := pct >= 0 && pct-r.lastPct >= 5
+		if !r.lastEmit.IsZero() && !pctJump && now.Sub(r.lastEmit) < r.minStep {
+			return
+		}
+	}
+	r.lastEmit = now
+	if pct >= 0 {
+		r.lastPct = pct
+	}
+	r.fn(r.downloaded, r.total)
+}
+
 // FormFields are the policy fields plus the object key ("key" wins over a ${filename} template).
 func FormFields(target protocol.UploadTarget, key string) map[string]string {
 	fields := make(map[string]string, len(target.Fields)+1)
@@ -177,15 +238,34 @@ func (t *HTTP) download(ctx context.Context, url, partial string) error {
 	}
 
 	var file *os.File
+	var startOffset int64
 	if offset > 0 && resp.StatusCode == http.StatusPartialContent {
 		file, err = os.OpenFile(partial, os.O_WRONLY|os.O_APPEND, 0o644)
+		startOffset = offset
 	} else {
 		file, err = os.Create(partial)
 	}
 	if err != nil {
 		return err
 	}
-	if err = copyWithStallWatchdog(reqCtx, cancel, file, resp.Body, t.StallTimeout); err != nil {
+	var body io.Reader = resp.Body
+	if cb := progressFromContext(ctx); cb != nil {
+		total := resp.ContentLength
+		if total > 0 && startOffset > 0 {
+			total += startOffset
+		}
+		pr := &progressReader{
+			src:        resp.Body,
+			downloaded: startOffset,
+			total:      total,
+			fn:         cb,
+			minStep:    1500 * time.Millisecond,
+			lastPct:    -1,
+		}
+		pr.maybeEmit(true)
+		body = pr
+	}
+	if err = copyWithStallWatchdog(reqCtx, cancel, file, body, t.StallTimeout); err != nil {
 		file.Close()
 		return err
 	}
