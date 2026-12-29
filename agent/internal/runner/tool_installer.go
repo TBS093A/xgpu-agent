@@ -33,15 +33,50 @@ const (
 	// DefaultFFmpegDownloadBase is the official BtbN static GPL FFmpeg builds release (includes NVENC + libx264/x265).
 	DefaultFFmpegDownloadBase = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
 
+	// LlamaCppVersion is the pinned ggml-org/llama.cpp release installed by remote provisioning.
+	LlamaCppVersion = "b13800"
+
+	// DefaultLlamaCppDownloadBase is the official ggml-org/llama.cpp CUDA binary release.
+	DefaultLlamaCppDownloadBase = "https://github.com/ggml-org/llama.cpp/releases/download/" + LlamaCppVersion + "/"
+
 	toolReadyMarker      = ".xgpu-ready"
 	maxToolArchiveBytes  = 2 << 30 // 2 GiB hard ceiling on downloaded archives
 	downloadProgressStep = 25 << 20
 )
 
 type pinnedArchive struct {
-	version  string
-	filename string
-	sha256   string
+	version    string
+	filename   string
+	sha256     string
+	companions []pinnedArchive
+}
+
+// llamaCppArchives pins official ggml-org/llama.cpp b13800 CUDA server archives + companion CUDA runtime libs.
+var llamaCppArchives = map[string]pinnedArchive{
+	"windows/amd64": {
+		version:  LlamaCppVersion,
+		filename: "llama-b13800-bin-win-cuda-12.4-x64.zip",
+		sha256:   "3f5884ac5e8ccfa069a3cac508a778cc1092ba14b6c00d972c48cb31cbcf2db5",
+		companions: []pinnedArchive{
+			{
+				version:  LlamaCppVersion,
+				filename: "cudart-llama-bin-win-cuda-12.4-x64.zip",
+				sha256:   "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+			},
+		},
+	},
+	"linux/amd64": {
+		version:  LlamaCppVersion,
+		filename: "llama-b13800-bin-ubuntu-cuda-12.8-x64.tar.gz",
+		sha256:   "060ff9fad4f390588d9232588b66b35c858478b86f38256c15d90f2bf42d8b93",
+		companions: []pinnedArchive{
+			{
+				version:  LlamaCppVersion,
+				filename: "cudart-llama-b13800-bin-ubuntu-cuda-12.8-x64.tar.gz",
+				sha256:   "ff2d78af1c967f6d56c54c510f2bea8fd88878b6b03900cd94084eabde7f7ce7",
+			},
+		},
+	},
 }
 
 // blenderArchives pins official Blender 4.2.23 LTS archives by SHA-256 (from blender-4.2.23.sha256).
@@ -70,7 +105,7 @@ var ffmpegCandidates = map[string][]string{
 // IsInstallableTool reports whether tool is on the strict remote-installation allowlist.
 func IsInstallableTool(tool string) bool {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "blender", "ffmpeg":
+	case "blender", "ffmpeg", "llama-cpp":
 		return true
 	default:
 		return false
@@ -78,14 +113,15 @@ func IsInstallableTool(tool string) bool {
 }
 
 // ToolInstaller downloads, SHA-256-verifies, and atomically installs allowlisted native host tools
-// (Blender and FFmpeg) under Root without requiring administrator/root privileges or shell execution.
+// (Blender, FFmpeg, and llama.cpp) under Root without requiring administrator/root privileges or shell execution.
 type ToolInstaller struct {
-	Root                string
-	HTTPClient          *http.Client
-	BlenderDownloadBase string
-	FFmpegDownloadBase  string
-	GOOS                string
-	GOARCH              string
+	Root                 string
+	HTTPClient           *http.Client
+	BlenderDownloadBase  string
+	FFmpegDownloadBase   string
+	LlamaCppDownloadBase string
+	GOOS                 string
+	GOARCH               string
 	// OverrideArchives allows tests to substitute local archive definitions without changing package globals.
 	OverrideArchives map[string]pinnedArchive
 
@@ -139,14 +175,21 @@ func (t *ToolInstaller) ffmpegBase() string {
 	return DefaultFFmpegDownloadBase
 }
 
-// Install ensures tool ("blender" or "ffmpeg") is installed under t.Root and returns its executable path.
+func (t *ToolInstaller) llamaCppBase() string {
+	if strings.TrimSpace(t.LlamaCppDownloadBase) != "" {
+		return strings.TrimRight(t.LlamaCppDownloadBase, "/") + "/"
+	}
+	return DefaultLlamaCppDownloadBase
+}
+
+// Install ensures tool ("blender", "ffmpeg", or "llama-cpp") is installed under t.Root and returns its executable path.
 func (t *ToolInstaller) Install(ctx context.Context, tool string, out io.Writer) (string, error) {
 	if out == nil {
 		out = io.Discard
 	}
 	name := strings.ToLower(strings.TrimSpace(tool))
 	if !IsInstallableTool(name) {
-		return "", fmt.Errorf("tool %q is not in the remote installation allowlist (allowed: blender, ffmpeg)", tool)
+		return "", fmt.Errorf("tool %q is not in the remote installation allowlist (allowed: blender, ffmpeg, llama-cpp)", tool)
 	}
 	if strings.TrimSpace(t.Root) == "" {
 		return "", errors.New("tool installer root directory is not configured")
@@ -209,6 +252,29 @@ func (t *ToolInstaller) Install(ctx context.Context, tool string, out io.Writer)
 	if err != nil {
 		return "", fmt.Errorf("installed archive for %s is missing %s: %w", name, exeName, err)
 	}
+	// Download, SHA-256-verify, and extract any companion runtime libraries (e.g. cudart for llama-cpp)
+	// directly beside the installed executable so dynamic library loading works with zero host setup.
+	exeDir := filepath.Dir(filepath.Join(stageDir, relExe))
+	baseURL := strings.TrimSuffix(downloadURL, spec.filename)
+	for _, comp := range spec.companions {
+		fmt.Fprintf(out, "xgpu-agent: installing companion runtime %s\n", comp.filename)
+		compPath := filepath.Join(dlDir, fmt.Sprintf("%s-comp-%d-%s", name, time.Now().UnixNano(), filepath.Base(comp.filename)))
+		compHash, dlErr := downloadToFileWithSHA256(ctx, t.client(), baseURL+comp.filename, compPath, out)
+		if dlErr != nil {
+			_ = os.Remove(compPath)
+			return "", fmt.Errorf("download companion %s: %w", comp.filename, dlErr)
+		}
+		if !strings.EqualFold(compHash, comp.sha256) {
+			_ = os.Remove(compPath)
+			return "", fmt.Errorf("%s archive checksum mismatch: got %s, want %s", comp.filename, compHash, comp.sha256)
+		}
+		fmt.Fprintf(out, "xgpu-agent: verified companion sha256 %s...\n", compHash[:min(16, len(compHash))])
+		extErr := extractToolArchive(ctx, compPath, exeDir)
+		_ = os.Remove(compPath)
+		if extErr != nil {
+			return "", fmt.Errorf("extract companion %s: %w", comp.filename, extErr)
+		}
+	}
 	if goos != "windows" {
 		_ = os.Chmod(filepath.Join(stageDir, relExe), 0o755)
 	}
@@ -232,6 +298,8 @@ func (t *ToolInstaller) resolveSpec(ctx context.Context, name, goos, goarch stri
 		base := t.blenderBase()
 		if name == "ffmpeg" {
 			base = t.ffmpegBase()
+		} else if name == "llama-cpp" {
+			base = t.llamaCppBase()
 		}
 		return base + spec.filename, spec, nil
 	}
@@ -244,6 +312,13 @@ func (t *ToolInstaller) resolveSpec(ctx context.Context, name, goos, goarch stri
 			return "", pinnedArchive{}, fmt.Errorf("remote blender installation is not supported on %s (supported: windows/amd64, linux/amd64)", plat)
 		}
 		return t.blenderBase() + spec.filename, spec, nil
+
+	case "llama-cpp":
+		spec, ok := llamaCppArchives[plat]
+		if !ok {
+			return "", pinnedArchive{}, fmt.Errorf("remote llama-cpp installation is not supported on %s (supported: windows/amd64, linux/amd64)", plat)
+		}
+		return t.llamaCppBase() + spec.filename, spec, nil
 
 	case "ffmpeg":
 		candidates, ok := ffmpegCandidates[plat]
@@ -530,10 +605,14 @@ func extractTarXzSafe(ctx context.Context, archivePath, destDir string) error {
 }
 
 func toolExecutableFilename(name, goos string) string {
-	if goos == "windows" {
-		return name + ".exe"
+	stem := name
+	if strings.EqualFold(strings.TrimSpace(name), "llama-cpp") {
+		stem = "llama-server"
 	}
-	return name
+	if goos == "windows" {
+		return stem + ".exe"
+	}
+	return stem
 }
 
 func findRelativeExecutable(rootDir, exeName string) (string, error) {

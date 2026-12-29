@@ -234,3 +234,71 @@ func TestProvisionInstallToolsRejectsDisallowedTool(t *testing.T) {
 		t.Fatalf("expected allowlist rejection on docker runner, got %v", err)
 	}
 }
+
+func TestToolInstallerLlamaCppWithCompanionRuntime(t *testing.T) {
+	mainZip, mainSHA := buildTestZip(t, map[string]string{
+		"bin/llama-server.exe": "fake-llama-server",
+	})
+	cudartZip, cudartSHA := buildTestZip(t, map[string]string{
+		"cudart64_12.dll": "fake-cudart-dll",
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/llama/llama-b13800-bin-win-cuda-12.4-x64.zip":
+			_, _ = w.Write(mainZip)
+		case "/llama/cudart-llama-bin-win-cuda-12.4-x64.zip":
+			_, _ = w.Write(cudartZip)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	n := NewNative(sandbox.Policy{HostCPUs: 2, HostMemoryMB: 4096}, nil)
+	n.LookPath = func(string) (string, error) { return "", errors.New("not on PATH") }
+	n.EnableTools(workDir)
+	n.ToolInstaller = &ToolInstaller{
+		Root:                 n.ToolsDir,
+		HTTPClient:           srv.Client(),
+		LlamaCppDownloadBase: srv.URL + "/llama/",
+		GOOS:                 "windows",
+		GOARCH:               "amd64",
+		OverrideArchives: map[string]pinnedArchive{
+			"llama-cpp:windows/amd64": {
+				version:  LlamaCppVersion,
+				filename: "llama-b13800-bin-win-cuda-12.4-x64.zip",
+				sha256:   mainSHA,
+				companions: []pinnedArchive{
+					{
+						version:  LlamaCppVersion,
+						filename: "cudart-llama-bin-win-cuda-12.4-x64.zip",
+						sha256:   cudartSHA,
+					},
+				},
+			},
+		},
+	}
+
+	var out bytes.Buffer
+	res, err := n.Provision(context.Background(), ProvisionRequest{
+		Kind:  ProvisionInstallTools,
+		Tools: []string{"llama-cpp"},
+	}, &out)
+	if err != nil {
+		t.Fatalf("install_tools llama-cpp failed: %v\n%s", err, out.String())
+	}
+	exe := res["tools"].(map[string]string)["llama-cpp"]
+	if !strings.HasSuffix(exe, "llama-server.exe") {
+		t.Fatalf("unexpected llama-cpp exe: %q", exe)
+	}
+	// Companion cudart DLL must sit right beside llama-server.exe
+	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "cudart64_12.dll")); err != nil {
+		t.Fatalf("companion cudart64_12.dll not extracted next to llama-server.exe: %v", err)
+	}
+	// Both "llama-cpp" and "llama-server" resolve immediately
+	if got, err := n.resolveExecutable("llama-server", nil); err != nil || got != exe {
+		t.Fatalf("resolveExecutable(llama-server) = %q, %v; want %q", got, err, exe)
+	}
+}
