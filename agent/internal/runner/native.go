@@ -292,6 +292,7 @@ var nativeToolOf = map[string]string{
 	"inference-server":  "python",
 	"image-generation":  "python",
 	"lora-finetune":     "python",
+	"model-quantize":    "python",
 	"pytorch-ddp":       "python",
 	"diloco":            "python",
 }
