@@ -66,6 +66,18 @@ func defaultToolGlobs(base, goos string, getenv func(string) string) []string {
 				filepath.Join(programFiles, "llama.cpp", "llama-server.exe"),
 				`C:\llama.cpp\llama-server.exe`,
 			)
+		case "colmap":
+			if localAppData != "" {
+				globs = append(globs,
+					filepath.Join(localAppData, "xgpu", "tools", "colmap", "*", "bin", "colmap.exe"),
+					filepath.Join(localAppData, "xgpu", "tools", "colmap", "*", "*", "bin", "colmap.exe"),
+					filepath.Join(localAppData, "xgpu", "tools", "colmap", "*", "colmap.exe"),
+				)
+			}
+			globs = append(globs,
+				filepath.Join(programFiles, "COLMAP", "bin", "colmap.exe"),
+				`C:\colmap\bin\colmap.exe`,
+			)
 		}
 		return globs
 
@@ -77,6 +89,8 @@ func defaultToolGlobs(base, goos string, getenv func(string) string) []string {
 			return []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"}
 		case "llama-cpp", "llama-server":
 			return []string{"/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server"}
+		case "colmap":
+			return []string{"/opt/homebrew/bin/colmap", "/usr/local/bin/colmap"}
 		}
 
 	default:
@@ -87,6 +101,8 @@ func defaultToolGlobs(base, goos string, getenv func(string) string) []string {
 			return []string{"/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg", "/snap/bin/ffmpeg"}
 		case "llama-cpp", "llama-server":
 			return []string{"/usr/local/bin/llama-server", "/usr/bin/llama-server"}
+		case "colmap":
+			return []string{"/usr/local/bin/colmap", "/usr/bin/colmap"}
 		}
 	}
 	return nil

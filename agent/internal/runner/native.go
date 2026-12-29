@@ -103,6 +103,10 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 			env = append(env, "XGPU_LLAMA_SERVER_BIN="+llamaBin)
 			env = prependPathDir(env, filepath.Dir(llamaBin))
 		}
+		if colmapBin := findManagedTool(n.ToolsDir, "colmap"); colmapBin != "" {
+			env = append(env, "XGPU_COLMAP_BIN="+colmapBin)
+			env = prependPathDir(env, filepath.Dir(colmapBin))
+		}
 	}
 	stopFile := rewriteMountPath(spec.Env["XGPU_STOP_FILE"], mounts)
 
@@ -288,6 +292,7 @@ var nativeToolOf = map[string]string{
 	"blender-synthetic": "blender",
 	"gltf-preview":      "gltf-preview",
 	"video-encode":      "ffmpeg",
+	"photogrammetry":    "colmap",
 	"batch-inference":   "python",
 	"inference-server":  "python",
 	"image-generation":  "python",

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -167,9 +168,14 @@ func run() int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	var upgradeRestart atomic.Bool
 	client := protocol.NewClient(cfg.BackendURL, cfg.ServerToken, 60*time.Second)
 	metrics := &sysinfo.Metrics{}
 	a := agent.New(cfg, client, execRunner, transfer.NewHTTP(), sysinfo.Inventory, metrics.Collect)
+	a.OnUpgradeRestart = func() {
+		upgradeRestart.Store(true)
+		stop()
+	}
 	if cfg.CacheMaxGB > 0 {
 		artCache, err := cache.New(filepath.Join(cfg.WorkDir, "cache"), int64(cfg.CacheMaxGB)<<30)
 		if err != nil {
@@ -199,6 +205,21 @@ func run() int {
 	if err := a.Run(ctx); err != nil {
 		slog.Error(err.Error() + ": check XGPU_SERVER_TOKEN")
 		return 2
+	}
+	if upgradeRestart.Load() {
+		if strings.TrimSpace(os.Getenv("XGPU_DESKTOP_SUPERVISED")) == "1" {
+			slog.Info("exiting with restart code for supervisor", "code", agent.UpgradeRestartExitCode)
+			return agent.UpgradeRestartExitCode
+		}
+		if exe, exeErr := os.Executable(); exeErr == nil {
+			cmd := exec.Command(exe, os.Args[1:]...)
+			cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, os.Stdin
+			if startErr := cmd.Start(); startErr != nil {
+				slog.Warn("failed to respawn upgraded agent; rely on service manager", "error", startErr)
+				return agent.UpgradeRestartExitCode
+			}
+			slog.Info("spawned upgraded agent process", "pid", cmd.Process.Pid)
+		}
 	}
 	return 0
 }

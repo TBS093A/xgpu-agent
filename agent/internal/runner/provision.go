@@ -101,7 +101,7 @@ func (n *Native) Provision(ctx context.Context, req ProvisionRequest, out io.Wri
 			}
 			if !IsInstallableTool(name) {
 				return map[string]any{"runner": "native", "tools": resolved},
-					fmt.Errorf("tool %q cannot be installed remotely (allowed: blender, ffmpeg, llama-cpp)", raw)
+					fmt.Errorf("tool %q cannot be installed remotely (allowed: blender, ffmpeg, llama-cpp, colmap)", raw)
 			}
 			if exe, err := n.resolveExecutable(name, nil); err == nil {
 				resolved[name] = exe
