@@ -83,18 +83,32 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 	mounts := sortedMounts(spec.Mounts)
 	managedTorchrun := n.Python != nil && spec.Python != nil && isTorchrun(spec.Command[0])
 	managedPython := n.Python != nil && spec.Python != nil && (isPython(spec.Command[0]) || managedTorchrun)
+	shellScript := isShellScriptCommand(spec.Command)
+	useBuiltinShell := false
 	exe := ""
 	if !managedPython {
-		if exe, err = n.resolveExecutable(spec.Command[0], mounts); err != nil {
-			return nil, err
+		if shellScript && runtime.GOOS == "windows" {
+			// On native Windows, execute POSIX `sh -c` scripts via our cross-platform runner so
+			// mount paths (C:\...) are never mangled by MSYS2 and Git Bash is not required.
+			useBuiltinShell = true
+		} else if exe, err = n.resolveExecutable(spec.Command[0], mounts); err != nil {
+			if shellScript {
+				useBuiltinShell = true
+			} else {
+				return nil, err
+			}
 		}
 	}
 	args := make([]string, 0, len(spec.Command)+2)
 	if managedTorchrun {
 		args = append(args, "-m", "torch.distributed.run")
 	}
-	for _, arg := range spec.Command[1:] {
-		args = append(args, rewriteMountPath(arg, mounts))
+	for i, arg := range spec.Command[1:] {
+		if shellScript && i == 1 {
+			args = append(args, rewriteScriptMounts(arg, mounts, true))
+		} else {
+			args = append(args, rewriteMountPath(arg, mounts))
+		}
 	}
 	env := buildNativeEnv(os.Environ(), spec.AllEnv(), mounts, spec.GPUUUIDs, res.GPUs)
 	if n.ToolsDir != "" {
@@ -147,7 +161,25 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 		close(h.done)
 	}
 
-	if !managedPython {
+	if useBuiltinShell {
+		workDir := ""
+		if len(mounts) > 0 {
+			workDir = mounts[len(mounts)-1].Host
+		}
+		go func() {
+			code := runNativeShellScript(
+				ctx,
+				spec.Command[2],
+				mounts,
+				env,
+				workDir,
+				func(name string) (string, error) { return n.resolveExecutable(name, mounts) },
+				writer,
+				func(cmd *exec.Cmd) { h.setCmd(cmd) },
+			)
+			finish(code)
+		}()
+	} else if !managedPython {
 		cmd, err := start(exe)
 		if err != nil {
 			_ = writer.Close()
