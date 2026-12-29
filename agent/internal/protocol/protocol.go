@@ -292,13 +292,14 @@ type CheckpointDirective struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
-// ProvisionDirective instructs the agent to pre-install or verify a runtime/image/toolset on this node.
+// ProvisionDirective instructs the agent to pre-install or verify a runtime/image/toolset or self-upgrade.
 type ProvisionDirective struct {
-	ID     string         `json:"id"`
-	Kind   string         `json:"kind"` // "python_runtime" | "docker_image" | "verify_tools"
-	Python *pyenv.Runtime `json:"python,omitempty"`
-	Image  string         `json:"image,omitempty"`
-	Tools  []string       `json:"tools,omitempty"`
+	ID      string         `json:"id"`
+	Kind    string         `json:"kind"` // "python_runtime" | "docker_image" | "verify_tools" | "install_tools" | "agent_upgrade"
+	Python  *pyenv.Runtime `json:"python,omitempty"`
+	Image   string         `json:"image,omitempty"`
+	Tools   []string       `json:"tools,omitempty"`
+	Version string         `json:"version,omitempty"`
 }
 
 // ProvisionEvent is the body of POST /agent/v1/provisions/{id}/events.

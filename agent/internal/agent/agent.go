@@ -58,6 +58,10 @@ type Agent struct {
 	// Version and RunnerMode are reported on registration (PUT /self).
 	Version    string
 	RunnerMode string
+	// SelfUpdater optionally overrides the binary self-updater (used by agent_upgrade provisions).
+	SelfUpdater *SelfUpdater
+	// OnUpgradeRestart is invoked after a verified agent_upgrade provision finishes reporting SUCCEEDED.
+	OnUpgradeRestart func()
 }
 
 func New(c config.Config, backend Backend, r runner.Runner, t transfer.Transfer, inventory Inventory, metrics func(int) map[string]any) *Agent {

@@ -122,6 +122,31 @@ func (a *Agent) runProvision(dir protocol.ProvisionDirective) {
 	slog.Info("provisioning node runtime", "provision", dir.ID, "kind", dir.Kind)
 	report(protocol.ProvisionEvent{Status: protocol.StatusRunning})
 
+	ctx, cancel := context.WithTimeout(context.Background(), provisionTimeout)
+	defer cancel()
+	logs := newLineRingWriter(protocol.MaxLogLinesPerEvent)
+
+	if dir.Kind == "agent_upgrade" {
+		updater := a.SelfUpdater
+		if updater == nil {
+			updater = &SelfUpdater{}
+		}
+		result, err := updater.Upgrade(ctx, a.Version, dir.Version, logs)
+		lines := logs.Lines()
+		if err != nil {
+			msg := fmt.Sprintf("%v", err)
+			slog.Warn("agent self-upgrade failed", "provision", dir.ID, "error", err)
+			report(protocol.ProvisionEvent{Status: protocol.StatusFailed, LogLines: lines, Error: &msg, Result: result})
+			return
+		}
+		slog.Info("agent self-upgrade succeeded; requesting restart", "provision", dir.ID, "target", result["target_version"])
+		report(protocol.ProvisionEvent{Status: protocol.StatusSucceeded, LogLines: lines, Result: result})
+		if a.OnUpgradeRestart != nil {
+			go a.OnUpgradeRestart()
+		}
+		return
+	}
+
 	provisioner, ok := a.runner.(runner.Provisioner)
 	if !ok {
 		msg := "agent runner does not support remote provisioning"
@@ -129,9 +154,6 @@ func (a *Agent) runProvision(dir protocol.ProvisionDirective) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), provisionTimeout)
-	defer cancel()
-	logs := newLineRingWriter(protocol.MaxLogLinesPerEvent)
 	result, err := provisioner.Provision(ctx, runner.ProvisionRequest{
 		Kind:   dir.Kind,
 		Python: dir.Python,

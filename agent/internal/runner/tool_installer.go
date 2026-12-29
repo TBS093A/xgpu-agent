@@ -39,6 +39,12 @@ const (
 	// DefaultLlamaCppDownloadBase is the official ggml-org/llama.cpp CUDA binary release.
 	DefaultLlamaCppDownloadBase = "https://github.com/ggml-org/llama.cpp/releases/download/" + LlamaCppVersion + "/"
 
+	// ColmapVersion is the pinned COLMAP release installed by remote provisioning for photogrammetry.
+	ColmapVersion = "4.2.1"
+
+	// DefaultColmapDownloadBase is the official colmap/colmap GitHub release mirror.
+	DefaultColmapDownloadBase = "https://github.com/colmap/colmap/releases/download/" + ColmapVersion + "/"
+
 	toolReadyMarker      = ".xgpu-ready"
 	maxToolArchiveBytes  = 2 << 30 // 2 GiB hard ceiling on downloaded archives
 	downloadProgressStep = 25 << 20
@@ -102,10 +108,19 @@ var ffmpegCandidates = map[string][]string{
 	"linux/arm64":   {"ffmpeg-n8.1-latest-linuxarm64-gpl-8.1.tar.xz", "ffmpeg-master-latest-linuxarm64-gpl.tar.xz"},
 }
 
+// colmapArchives pins official colmap/colmap 4.2.1 CUDA archives by SHA-256.
+var colmapArchives = map[string]pinnedArchive{
+	"windows/amd64": {
+		version:  ColmapVersion,
+		filename: "colmap-x64-windows-cuda.zip",
+		sha256:   "e9c5cbd84c2ea986d2e970a2473fc2d2e6b34a2cdcf5d3df2765c319a63af881",
+	},
+}
+
 // IsInstallableTool reports whether tool is on the strict remote-installation allowlist.
 func IsInstallableTool(tool string) bool {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "blender", "ffmpeg", "llama-cpp":
+	case "blender", "ffmpeg", "llama-cpp", "colmap":
 		return true
 	default:
 		return false
@@ -120,6 +135,7 @@ type ToolInstaller struct {
 	BlenderDownloadBase  string
 	FFmpegDownloadBase   string
 	LlamaCppDownloadBase string
+	ColmapDownloadBase   string
 	GOOS                 string
 	GOARCH               string
 	// OverrideArchives allows tests to substitute local archive definitions without changing package globals.
@@ -182,14 +198,21 @@ func (t *ToolInstaller) llamaCppBase() string {
 	return DefaultLlamaCppDownloadBase
 }
 
-// Install ensures tool ("blender", "ffmpeg", or "llama-cpp") is installed under t.Root and returns its executable path.
+func (t *ToolInstaller) colmapBase() string {
+	if strings.TrimSpace(t.ColmapDownloadBase) != "" {
+		return strings.TrimRight(t.ColmapDownloadBase, "/") + "/"
+	}
+	return DefaultColmapDownloadBase
+}
+
+// Install ensures tool ("blender", "ffmpeg", "llama-cpp", or "colmap") is installed under t.Root and returns its executable path.
 func (t *ToolInstaller) Install(ctx context.Context, tool string, out io.Writer) (string, error) {
 	if out == nil {
 		out = io.Discard
 	}
 	name := strings.ToLower(strings.TrimSpace(tool))
 	if !IsInstallableTool(name) {
-		return "", fmt.Errorf("tool %q is not in the remote installation allowlist (allowed: blender, ffmpeg, llama-cpp)", tool)
+		return "", fmt.Errorf("tool %q is not in the remote installation allowlist (allowed: blender, ffmpeg, llama-cpp, colmap)", tool)
 	}
 	if strings.TrimSpace(t.Root) == "" {
 		return "", errors.New("tool installer root directory is not configured")
@@ -300,6 +323,8 @@ func (t *ToolInstaller) resolveSpec(ctx context.Context, name, goos, goarch stri
 			base = t.ffmpegBase()
 		} else if name == "llama-cpp" {
 			base = t.llamaCppBase()
+		} else if name == "colmap" {
+			base = t.colmapBase()
 		}
 		return base + spec.filename, spec, nil
 	}
@@ -319,6 +344,13 @@ func (t *ToolInstaller) resolveSpec(ctx context.Context, name, goos, goarch stri
 			return "", pinnedArchive{}, fmt.Errorf("remote llama-cpp installation is not supported on %s (supported: windows/amd64, linux/amd64)", plat)
 		}
 		return t.llamaCppBase() + spec.filename, spec, nil
+
+	case "colmap":
+		spec, ok := colmapArchives[plat]
+		if !ok {
+			return "", pinnedArchive{}, fmt.Errorf("remote colmap installation is not supported on %s (supported: windows/amd64; on Linux install system colmap or run Docker mode)", plat)
+		}
+		return t.colmapBase() + spec.filename, spec, nil
 
 	case "ffmpeg":
 		candidates, ok := ffmpegCandidates[plat]
