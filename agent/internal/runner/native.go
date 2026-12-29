@@ -97,6 +97,13 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 		args = append(args, rewriteMountPath(arg, mounts))
 	}
 	env := buildNativeEnv(os.Environ(), spec.AllEnv(), mounts, spec.GPUUUIDs, res.GPUs)
+	if n.ToolsDir != "" {
+		env = append(env, "XGPU_TOOLS_DIR="+n.ToolsDir)
+		if llamaBin := findManagedTool(n.ToolsDir, "llama-cpp"); llamaBin != "" {
+			env = append(env, "XGPU_LLAMA_SERVER_BIN="+llamaBin)
+			env = prependPathDir(env, filepath.Dir(llamaBin))
+		}
+	}
 	stopFile := rewriteMountPath(spec.Env["XGPU_STOP_FILE"], mounts)
 
 	reader, writer := io.Pipe()
@@ -250,6 +257,11 @@ func (n *Native) resolveExecutable(raw string, mounts []sandbox.Mount) (string, 
 	}
 	if managed := findManagedTool(n.ToolsDir, base); managed != "" {
 		return managed, nil
+	}
+	if base == "llama-server" {
+		if managed := findManagedTool(n.ToolsDir, "llama-cpp"); managed != "" {
+			return managed, nil
+		}
 	}
 	if n.LookPath == nil {
 		if discovered := discoverToolExecutable(base); discovered != "" {

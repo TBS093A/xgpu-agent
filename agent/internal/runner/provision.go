@@ -101,7 +101,7 @@ func (n *Native) Provision(ctx context.Context, req ProvisionRequest, out io.Wri
 			}
 			if !IsInstallableTool(name) {
 				return map[string]any{"runner": "native", "tools": resolved},
-					fmt.Errorf("tool %q cannot be installed remotely (allowed: blender, ffmpeg)", raw)
+					fmt.Errorf("tool %q cannot be installed remotely (allowed: blender, ffmpeg, llama-cpp)", raw)
 			}
 			if exe, err := n.resolveExecutable(name, nil); err == nil {
 				resolved[name] = exe
@@ -161,7 +161,7 @@ func (d *Docker) Provision(ctx context.Context, req ProvisionRequest, out io.Wri
 			img, ok := WorkloadImageForTool(name)
 			if !ok {
 				return map[string]any{"runner": "docker", "images": pulled},
-					fmt.Errorf("tool %q has no mapped workload image (allowed: blender, ffmpeg)", raw)
+					fmt.Errorf("tool %q has no mapped workload image (allowed: blender, ffmpeg, llama-cpp)", raw)
 			}
 			if _, err := d.pullImage(ctx, img, out); err != nil {
 				return map[string]any{"runner": "docker", "images": pulled}, err

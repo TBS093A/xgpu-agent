@@ -15,6 +15,7 @@ const (
 	CoreInferenceImage   = "ghcr.io/tbs093a/xgpu-inference:4"
 	CoreBlenderImage     = "ghcr.io/tbs093a/xgpu-blender:4.2.23"
 	CoreFFmpegImage      = "ghcr.io/tbs093a/xgpu-ffmpeg:6.1"
+	CoreLlamaCppImage    = "ghcr.io/ggml-org/llama.cpp:server-cuda"
 	CoreGLTFPreviewImage = "ghcr.io/tbs093a/xgpu-gltf-preview:0.1.0"
 )
 
@@ -32,6 +33,8 @@ func WorkloadImageForTool(tool string) (string, bool) {
 		return CoreBlenderImage, true
 	case "ffmpeg":
 		return CoreFFmpegImage, true
+	case "llama-cpp":
+		return CoreLlamaCppImage, true
 	default:
 		return "", false
 	}
