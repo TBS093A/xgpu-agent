@@ -302,3 +302,70 @@ func TestToolInstallerLlamaCppWithCompanionRuntime(t *testing.T) {
 		t.Fatalf("resolveExecutable(llama-server) = %q, %v; want %q", got, err, exe)
 	}
 }
+
+func TestToolInstallerColmapAndResolveSpec(t *testing.T) {
+	colmapZip, colmapSHA := buildTestZip(t, map[string]string{
+		"bin/colmap.exe": "fake-colmap-cuda",
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/colmap/colmap-x64-windows-cuda.zip" {
+			_, _ = w.Write(colmapZip)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	n := NewNative(sandbox.Policy{HostCPUs: 2, HostMemoryMB: 4096}, nil)
+	n.LookPath = func(string) (string, error) { return "", errors.New("not on PATH") }
+	n.EnableTools(workDir)
+	n.ToolInstaller = &ToolInstaller{
+		Root:               n.ToolsDir,
+		HTTPClient:         srv.Client(),
+		ColmapDownloadBase: srv.URL + "/colmap/",
+		GOOS:               "windows",
+		GOARCH:             "amd64",
+		OverrideArchives: map[string]pinnedArchive{
+			"colmap:windows/amd64": {
+				version:  ColmapVersion,
+				filename: "colmap-x64-windows-cuda.zip",
+				sha256:   colmapSHA,
+			},
+		},
+	}
+
+	var out bytes.Buffer
+	res, err := n.Provision(context.Background(), ProvisionRequest{
+		Kind:  ProvisionInstallTools,
+		Tools: []string{"colmap"},
+	}, &out)
+	if err != nil {
+		t.Fatalf("install_tools colmap failed: %v\n%s", err, out.String())
+	}
+	exe := res["tools"].(map[string]string)["colmap"]
+	if !strings.HasSuffix(exe, "colmap.exe") {
+		t.Fatalf("unexpected colmap exe: %q", exe)
+	}
+	if got, err := n.resolveExecutable("colmap", nil); err != nil || got != exe {
+		t.Fatalf("resolveExecutable(colmap) = %q, %v; want %q", got, err, exe)
+	}
+
+	// Verify default resolveSpec for colmap (supported windows/amd64 + unsupported linux/arm64)
+	plain := &ToolInstaller{Root: workDir}
+	if url, spec, err := plain.resolveSpec(context.Background(), "colmap", "windows", "amd64"); err != nil || !strings.Contains(url, ColmapVersion) || spec.filename == "" {
+		t.Fatalf("resolveSpec(colmap windows/amd64) = %q, %+v, %v", url, spec, err)
+	}
+	if _, _, err := plain.resolveSpec(context.Background(), "colmap", "linux", "arm64"); err == nil {
+		t.Fatal("expected error for colmap on linux/arm64")
+	}
+	if _, _, err := plain.resolveSpec(context.Background(), "blender", "linux", "arm64"); err == nil {
+		t.Fatal("expected error for blender on linux/arm64")
+	}
+	if _, _, err := plain.resolveSpec(context.Background(), "llama-cpp", "linux", "arm64"); err == nil {
+		t.Fatal("expected error for llama-cpp on linux/arm64")
+	}
+	if _, _, err := plain.resolveSpec(context.Background(), "unknown", "linux", "amd64"); err == nil {
+		t.Fatal("expected error for unknown tool")
+	}
+}
