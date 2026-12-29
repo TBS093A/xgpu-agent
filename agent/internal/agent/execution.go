@@ -280,28 +280,8 @@ func (e *Execution) run(paths attempt.Paths) error {
 			lease.Release()
 		}
 	}()
-	for idx, input := range paths.Inputs {
-		cacheKey := input.SHA256
-		if cacheKey == "" {
-			cacheKey = input.CacheKey
-		}
-		if e.cache != nil && cacheKey != "" {
-			lease, err := e.cache.AcquireFile(e.ctx, cacheKey, input.SHA256, func(ctx context.Context, dst string) error {
-				return e.session.Download(ctx, idx, input.URL, dst)
-			})
-			if err != nil {
-				return e.stoppedOr(err)
-			}
-			leases = append(leases, lease)
-			if err := cache.Materialize(lease.Path, input.Dest); err != nil {
-				return e.stoppedOr(err)
-			}
-			slog.Info("input materialized", "attempt", e.ID(), "path", input.Path, "cache_hit", lease.Hit)
-			continue
-		}
-		if err := e.session.Download(e.ctx, idx, input.URL, input.Dest); err != nil {
-			return e.stoppedOr(err)
-		}
+	if err := e.downloadInputs(paths, &leases); err != nil {
+		return err
 	}
 	if err := workspace.HandOver(paths, e.runner.ContainerUser()); err != nil {
 		return err
@@ -361,6 +341,94 @@ func (e *Execution) run(paths attempt.Paths) error {
 		return err
 	}
 	return e.to(attempt.Succeeded)
+}
+
+func formatDownloadStage(idx, totalFiles int, filename string, downloaded, totalBytes int64) string {
+	doneMB := float64(downloaded) / (1024 * 1024)
+	if totalBytes > 0 {
+		totalMB := float64(totalBytes) / (1024 * 1024)
+		pct := min(100, int((downloaded*100)/totalBytes))
+		return fmt.Sprintf("XGPU_STAGE:Downloading inputs (%d/%d %s): %.1f/%.1f MB (%d%%)", idx+1, totalFiles, filename, doneMB, totalMB, pct)
+	}
+	return fmt.Sprintf("XGPU_STAGE:Downloading inputs (%d/%d %s): %.1f MB", idx+1, totalFiles, filename, doneMB)
+}
+
+func (e *Execution) emitStage(line string, prog *float64) {
+	if e.log != nil {
+		_, _ = fmt.Fprintln(e.log, line)
+	}
+	ev := protocol.Event{LogLines: []string{line}, Progress: prog}
+	if _, err := e.sendWithRetry(ev, 1); err != nil {
+		slog.Debug("stage event send failed", "attempt", e.ID(), "error", err)
+	}
+}
+
+func (e *Execution) downloadInputs(paths attempt.Paths, leases *[]*cache.MountLease) error {
+	totalFiles := len(paths.Inputs)
+	if totalFiles == 0 {
+		return nil
+	}
+	// Reserve a bounded slice of the overall progress bar for large input staging so workload
+	// progress takes over seamlessly once execution begins (0..0.45 for serving, 0..0.20 for batch).
+	stageCap := 0.20
+	if e.assignment.Relay != nil {
+		stageCap = 0.45
+	}
+	const minProgressReportBytes int64 = 1 << 20 // 1 MiB: avoid noisy stage events for tiny config files
+	reportedAny := false
+
+	for idx, input := range paths.Inputs {
+		filename := filepath.Base(input.Path)
+		dlCtx := transfer.WithProgress(e.ctx, func(downloaded, totalBytes int64) {
+			if totalBytes >= 0 && totalBytes < minProgressReportBytes {
+				return
+			}
+			if totalBytes < 0 && downloaded < minProgressReportBytes {
+				return
+			}
+			reportedAny = true
+			fileFrac := 0.0
+			if totalBytes > 0 {
+				fileFrac = min(1.0, float64(downloaded)/float64(totalBytes))
+			}
+			p := ((float64(idx) + fileFrac) / float64(totalFiles)) * stageCap
+			e.emitStage(formatDownloadStage(idx, totalFiles, filename, downloaded, totalBytes), &p)
+		})
+
+		cacheKey := input.SHA256
+		if cacheKey == "" {
+			cacheKey = input.CacheKey
+		}
+		if e.cache != nil && cacheKey != "" {
+			lease, err := e.cache.AcquireFile(dlCtx, cacheKey, input.SHA256, func(ctx context.Context, dst string) error {
+				return e.session.Download(ctx, idx, input.URL, dst)
+			})
+			if err != nil {
+				return e.stoppedOr(err)
+			}
+			*leases = append(*leases, lease)
+			if err := cache.Materialize(lease.Path, input.Dest); err != nil {
+				return e.stoppedOr(err)
+			}
+			if lease.Hit {
+				if info, statErr := os.Stat(lease.Path); statErr == nil && info.Size() >= minProgressReportBytes {
+					reportedAny = true
+					p := (float64(idx+1) / float64(totalFiles)) * stageCap
+					e.emitStage(fmt.Sprintf("XGPU_STAGE:Using cached input (%d/%d): %s", idx+1, totalFiles, filename), &p)
+				}
+			}
+			slog.Info("input materialized", "attempt", e.ID(), "path", input.Path, "cache_hit", lease.Hit)
+			continue
+		}
+		if err := e.session.Download(dlCtx, idx, input.URL, input.Dest); err != nil {
+			return e.stoppedOr(err)
+		}
+	}
+	if reportedAny {
+		p := stageCap
+		e.emitStage(fmt.Sprintf("XGPU_STAGE:Inputs ready (%d files) — starting workload", totalFiles), &p)
+	}
+	return nil
 }
 
 func (e *Execution) spec(paths attempt.Paths) (sandbox.Spec, error) {
