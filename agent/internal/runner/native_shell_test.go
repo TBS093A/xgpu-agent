@@ -92,4 +92,59 @@ func TestRunNativeShellScriptBuiltinsAndExit(t *testing.T) {
 	if failCode != 3 || !strings.Contains(buf.String(), "COLMAP registered too few photos") {
 		t.Fatalf("expected exit 3 with message, got code=%d out=%q", failCode, buf.String())
 	}
+
+	// Execute real subprocess via native shell script + Native.Start fallback when sh is unavailable
+	buf.Reset()
+	subCode := runNativeShellScript(
+		context.Background(),
+		"echo hello-colmap",
+		mounts, os.Environ(), root, func(name string) (string, error) { return "/bin/echo", nil }, &buf, nil,
+	)
+	if subCode != 0 || !strings.Contains(buf.String(), "hello-colmap") {
+		t.Fatalf("expected subprocess echo exit 0, got %d: %q", subCode, buf.String())
+	}
+
+	// Error paths: missing binary, invalid cp, cancelled context
+	buf.Reset()
+	if code := runNativeShellScript(context.Background(), "nonexistent-tool --flag", mounts, os.Environ(), root, func(name string) (string, error) {
+		return "", os.ErrNotExist
+	}, &buf, nil); code != 127 {
+		t.Fatalf("expected 127 on resolve failure, got %d", code)
+	}
+	if code := runNativeShellScript(context.Background(), "cp only-one-arg", mounts, os.Environ(), root, func(name string) (string, error) {
+		return name, nil
+	}, &buf, nil); code != 1 {
+		t.Fatalf("expected 1 on bad cp args, got %d", code)
+	}
+	if code := runNativeShellScript(context.Background(), "cp /work/in/missing.ply /work/out/x.ply", mounts, os.Environ(), root, func(name string) (string, error) {
+		return name, nil
+	}, &buf, nil); code != 1 {
+		t.Fatalf("expected 1 on missing cp src, got %d", code)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if code := runNativeShellScript(cancelled, "mkdir -p /work/tmp/z", mounts, os.Environ(), root, func(name string) (string, error) {
+		return name, nil
+	}, &buf, nil); code != 130 {
+		t.Fatalf("expected 130 on cancelled ctx, got %d", code)
+	}
+
+	// Native.Start exercises built-in shell script execution when LookPath cannot find `sh`
+	n := NewNative(sandbox.Policy{HostCPUs: 2, HostMemoryMB: 4096}, nil)
+	n.LookPath = func(file string) (string, error) { return "", os.ErrNotExist }
+	h, err := n.Start(context.Background(), sandbox.Spec{
+		Command: []string{"sh", "-c", "mkdir -p /work/tmp/native-test\ncp /work/in/sample.ply /work/out/copied.ply"},
+		Mounts:  mounts,
+	})
+	if err != nil {
+		t.Fatalf("Native.Start builtin shell failed: %v", err)
+	}
+	for range h.Lines() {
+	}
+	if code := h.Wait(); code != 0 {
+		t.Fatalf("Native.Start builtin shell exited %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "copied.ply")); err != nil {
+		t.Fatalf("copied.ply missing: %v", err)
+	}
 }
