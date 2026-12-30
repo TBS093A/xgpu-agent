@@ -166,14 +166,36 @@ func run() int {
 		return 2
 	}
 
+	// Capture executable path BEFORE any self-upgrade rename so Linux /proc/self/exe (deleted) never breaks respawn.
+	initialExePath, _ := os.Executable()
+	if initialExePath != "" {
+		if resolved, evalErr := filepath.EvalSymlinks(initialExePath); evalErr == nil {
+			initialExePath = resolved
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	var upgradeRestart atomic.Bool
+	var desktopUpgradeExit atomic.Bool
 	client := protocol.NewClient(cfg.BackendURL, cfg.ServerToken, 60*time.Second)
 	metrics := &sysinfo.Metrics{}
 	a := agent.New(cfg, client, execRunner, transfer.NewHTTP(), sysinfo.Inventory, metrics.Collect)
 	a.OnUpgradeRestart = func() {
 		upgradeRestart.Store(true)
+		stop()
+	}
+	a.OnDesktopUpgradeRestart = func(installerPath string, supervised bool) {
+		if supervised {
+			desktopUpgradeExit.Store(true)
+			stop()
+			return
+		}
+		if err := agent.LaunchDetachedDesktopInstaller(installerPath); err != nil {
+			slog.Warn("failed to launch detached desktop installer", "installer", installerPath, "error", err)
+			return
+		}
+		slog.Info("launched detached desktop installer; stopping agent for upgrade", "installer", installerPath)
 		stop()
 	}
 	if cfg.CacheMaxGB > 0 {
@@ -185,6 +207,7 @@ func run() int {
 		}
 	}
 	a.Version, a.RunnerMode = version, runnerMode
+	a.DesktopVersion = strings.TrimSpace(os.Getenv("XGPU_DESKTOP_VERSION"))
 	a.Usage = usage.NewSampler()
 	a.Networks = func() []protocol.NetworkInterface {
 		raw := sysinfo.NetworkInterfaces()
@@ -206,19 +229,27 @@ func run() int {
 		slog.Error(err.Error() + ": check XGPU_SERVER_TOKEN")
 		return 2
 	}
+	if desktopUpgradeExit.Load() {
+		slog.Info("exiting with desktop-upgrade code for supervisor", "code", agent.DesktopUpgradeExitCode)
+		return agent.DesktopUpgradeExitCode
+	}
 	if upgradeRestart.Load() {
 		if strings.TrimSpace(os.Getenv("XGPU_DESKTOP_SUPERVISED")) == "1" {
 			slog.Info("exiting with restart code for supervisor", "code", agent.UpgradeRestartExitCode)
 			return agent.UpgradeRestartExitCode
 		}
-		if exe, exeErr := os.Executable(); exeErr == nil {
+		exe := initialExePath
+		if exe == "" {
+			exe, _ = os.Executable()
+		}
+		if exe != "" {
 			cmd := exec.Command(exe, os.Args[1:]...)
 			cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, os.Stdin
 			if startErr := cmd.Start(); startErr != nil {
 				slog.Warn("failed to respawn upgraded agent; rely on service manager", "error", startErr)
 				return agent.UpgradeRestartExitCode
 			}
-			slog.Info("spawned upgraded agent process", "pid", cmd.Process.Pid)
+			slog.Info("spawned upgraded agent process", "pid", cmd.Process.Pid, "exe", exe)
 		}
 	}
 	return 0

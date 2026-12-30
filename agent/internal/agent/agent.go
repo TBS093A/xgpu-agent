@@ -55,13 +55,18 @@ type Agent struct {
 	wake       chan struct{}
 	interval   time.Duration
 
-	// Version and RunnerMode are reported on registration (PUT /self).
-	Version    string
-	RunnerMode string
+	// Version, DesktopVersion, and RunnerMode are reported on registration (PUT /self).
+	Version        string
+	DesktopVersion string
+	RunnerMode     string
 	// SelfUpdater optionally overrides the binary self-updater (used by agent_upgrade provisions).
 	SelfUpdater *SelfUpdater
+	// DesktopUpdater optionally overrides the XGPU Desktop updater (used by desktop_upgrade provisions).
+	DesktopUpdater *DesktopUpdater
 	// OnUpgradeRestart is invoked after a verified agent_upgrade provision finishes reporting SUCCEEDED.
 	OnUpgradeRestart func()
+	// OnDesktopUpgradeRestart is invoked after a verified desktop_upgrade provision finishes reporting SUCCEEDED.
+	OnDesktopUpgradeRestart func(installerPath string, supervised bool)
 }
 
 func New(c config.Config, backend Backend, r runner.Runner, t transfer.Transfer, inventory Inventory, metrics func(int) map[string]any) *Agent {
@@ -119,6 +124,7 @@ func (a *Agent) Register(ctx context.Context) (protocol.SelfResponse, error) {
 		Address:           optional(addr),
 		NetworkInterfaces: ifaces,
 		AgentVersion:      a.Version,
+		DesktopVersion:    a.DesktopVersion,
 		Runner:            a.RunnerMode,
 	})
 	if err != nil {
