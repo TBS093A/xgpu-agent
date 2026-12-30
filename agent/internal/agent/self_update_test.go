@@ -318,6 +318,19 @@ func TestDesktopUpdaterSupervisedAndDetached(t *testing.T) {
 	if len(evts) != 2 || evts[1].Status != protocol.StatusFailed {
 		t.Fatalf("expected RUNNING + FAILED events for bad desktop_upgrade, got %#v", evts)
 	}
+
+	// Verify Windows PowerShell silent installer script generator handles spaces & single quotes safely.
+	scriptPath, logPath := desktopUpgradeScriptPaths(`D:\Software\New folder\O'Reilly\XGPU.Desktop_0.9.0_x64-setup.exe`)
+	ps1, err := buildWindowsDesktopUpgradePS1(`D:\Software\New folder\O'Reilly\XGPU.Desktop_0.9.0_x64-setup.exe`, logPath)
+	if err != nil {
+		t.Fatalf("buildWindowsDesktopUpgradePS1 failed: %v", err)
+	}
+	if !bytes.Contains([]byte(ps1), []byte("O''Reilly")) || !bytes.Contains([]byte(ps1), []byte("ArgumentList '/S'")) || !bytes.Contains([]byte(ps1), []byte("--auto-start-agent")) {
+		t.Fatalf("unexpected PS1 contents (scriptPath=%q): %s", scriptPath, ps1)
+	}
+	if _, err := buildWindowsDesktopUpgradePS1("bad\npath.exe", logPath); err == nil {
+		t.Fatal("expected error for newline in installer path")
+	}
 }
 
 func TestSelfUpdaterErrorCases(t *testing.T) {
