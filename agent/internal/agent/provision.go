@@ -147,6 +147,30 @@ func (a *Agent) runProvision(dir protocol.ProvisionDirective) {
 		return
 	}
 
+	if dir.Kind == "desktop_upgrade" {
+		updater := a.DesktopUpdater
+		if updater == nil {
+			updater = &DesktopUpdater{}
+		}
+		result, err := updater.Upgrade(ctx, a.DesktopVersion, dir.Version, logs)
+		lines := logs.Lines()
+		if err != nil {
+			msg := fmt.Sprintf("%v", err)
+			slog.Warn("desktop self-upgrade failed", "provision", dir.ID, "error", err)
+			report(protocol.ProvisionEvent{Status: protocol.StatusFailed, LogLines: lines, Error: &msg, Result: result})
+			return
+		}
+		installerPath, _ := result["installer_path"].(string)
+		supervised, _ := result["supervised"].(bool)
+		restarting, _ := result["restarting"].(bool)
+		slog.Info("desktop self-upgrade verified", "provision", dir.ID, "target", result["target_version"], "supervised", supervised, "restarting", restarting)
+		report(protocol.ProvisionEvent{Status: protocol.StatusSucceeded, LogLines: lines, Result: result})
+		if restarting && a.OnDesktopUpgradeRestart != nil {
+			go a.OnDesktopUpgradeRestart(installerPath, supervised)
+		}
+		return
+	}
+
 	provisioner, ok := a.runner.(runner.Provisioner)
 	if !ok {
 		msg := "agent runner does not support remote provisioning"

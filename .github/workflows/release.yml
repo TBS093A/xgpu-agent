@@ -83,15 +83,24 @@ jobs:
           git push origin "$SHA:refs/heads/master" || rc=$?
           python3 ci-gate.py result promote "$rc" "master -> ${SHA:0:8}"
 
-      - name: Download tested release artifacts from post-merge
-        if: steps.version.outputs.skip == 'false' && github.event_name == 'workflow_run'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Setup Go for version-stamped release binaries
+        if: steps.version.outputs.skip == 'false'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          pattern: xgpu-agent-binaries
-          path: dist
-          merge-multiple: true
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.mod
+
+      - name: Build version-stamped release binaries (v$VERSION)
+        if: steps.version.outputs.skip == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf dist && mkdir -p dist
+          (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=v$VERSION" -o ../dist/xgpu-agent-linux-amd64 ./cmd/xgpu-agent)
+          (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=v$VERSION" -o ../dist/xgpu-agent-linux-arm64 ./cmd/xgpu-agent)
+          (cd agent && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=v$VERSION" -o ../dist/xgpu-agent-windows-amd64.exe ./cmd/xgpu-agent)
+          (cd dist && for f in xgpu-agent-*; do sha256sum "$f" > "$f.sha256"; done)
 
       - name: Tag and GitHub Release
         if: steps.version.outputs.skip == 'false'

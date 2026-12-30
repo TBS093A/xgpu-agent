@@ -295,7 +295,7 @@ type CheckpointDirective struct {
 // ProvisionDirective instructs the agent to pre-install or verify a runtime/image/toolset or self-upgrade.
 type ProvisionDirective struct {
 	ID      string         `json:"id"`
-	Kind    string         `json:"kind"` // "python_runtime" | "docker_image" | "verify_tools" | "install_tools" | "agent_upgrade"
+	Kind    string         `json:"kind"` // "python_runtime" | "docker_image" | "verify_tools" | "install_tools" | "agent_upgrade" | "desktop_upgrade"
 	Python  *pyenv.Runtime `json:"python,omitempty"`
 	Image   string         `json:"image,omitempty"`
 	Tools   []string       `json:"tools,omitempty"`
@@ -387,10 +387,11 @@ type SelfPayload struct {
 	Labels            map[string]string  `json:"labels"`
 	Address           *string            `json:"address"`
 	NetworkInterfaces []NetworkInterface `json:"network_interfaces,omitempty"`
-	// AgentVersion (the release, e.g. 0.5.0) and Runner (docker | native) say what runs on the
-	// node, so operators see an agent that was not updated.
-	AgentVersion string `json:"agent_version,omitempty"`
-	Runner       string `json:"runner,omitempty"`
+	// AgentVersion (the release, e.g. v0.20.0), DesktopVersion (when supervised by XGPU Desktop),
+	// and Runner (docker | native) say what runs on the node, so operators see outdated hosts.
+	AgentVersion   string `json:"agent_version,omitempty"`
+	DesktopVersion string `json:"desktop_version,omitempty"`
+	Runner         string `json:"runner,omitempty"`
 }
 
 type heartbeatPayload struct {

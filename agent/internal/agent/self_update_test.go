@@ -100,6 +100,13 @@ func TestSelfUpdaterDownloadsVerifiesAndSwapsBinary(t *testing.T) {
 	if !bytes.Equal(got, newBin) {
 		t.Fatalf("binary was not replaced: got %q", got)
 	}
+	marker, err := os.ReadFile(ReleaseMarkerPath(exePath))
+	if err != nil {
+		t.Fatalf("expected release marker beside upgraded binary: %v", err)
+	}
+	if string(bytes.TrimSpace(marker)) != "v0.19.0" {
+		t.Fatalf("unexpected release marker contents: %q", marker)
+	}
 
 	// Verify runProvision handles agent_upgrade end-to-end and triggers OnUpgradeRestart.
 	var restarted atomic.Bool
@@ -109,6 +116,207 @@ func TestSelfUpdaterDownloadsVerifiesAndSwapsBinary(t *testing.T) {
 		if restarted.Load() {
 			break
 		}
+	}
+}
+
+func TestReleaseMarkerPathAndDesktopAssetSelection(t *testing.T) {
+	if got := ReleaseMarkerPath("/opt/bin/xgpu-agent"); got != "/opt/bin/xgpu-agent.release" {
+		t.Fatalf("linux marker path: %q", got)
+	}
+	if got := ReleaseMarkerPath("/opt/bin/xgpu-agent.exe"); got != "/opt/bin/xgpu-agent.release" {
+		t.Fatalf("windows marker path: %q", got)
+	}
+	assets := []ghReleaseAsset{
+		{Name: "XGPU.Desktop_0.9.0_x64-setup.exe", BrowserDownloadURL: "https://example.invalid/win.exe"},
+		{Name: "XGPU.Desktop_0.9.0_x64-setup.exe.sha256", BrowserDownloadURL: "https://example.invalid/win.sha256"},
+		{Name: "XGPU.Desktop_0.9.0_amd64.deb", BrowserDownloadURL: "https://example.invalid/linux-amd64.deb"},
+		{Name: "XGPU.Desktop_0.9.0_arm64.deb", BrowserDownloadURL: "https://example.invalid/linux-arm64.deb"},
+	}
+	win, err := SelectDesktopAsset(assets, "windows", "amd64")
+	if err != nil || win.Name != "XGPU.Desktop_0.9.0_x64-setup.exe" {
+		t.Fatalf("windows desktop asset: got %+v err=%v", win, err)
+	}
+	lin, err := SelectDesktopAsset(assets, "linux", "arm64")
+	if err != nil || lin.Name != "XGPU.Desktop_0.9.0_arm64.deb" {
+		t.Fatalf("linux arm64 desktop asset: got %+v err=%v", lin, err)
+	}
+	if _, err := SelectDesktopAsset(assets, "darwin", "arm64"); err == nil {
+		t.Fatal("expected unsupported OS error for darwin")
+	}
+	if _, err := SelectDesktopAsset(nil, "windows", "amd64"); err == nil {
+		t.Fatal("expected missing windows installer error")
+	}
+	if _, err := SelectDesktopAsset(nil, "linux", "amd64"); err == nil {
+		t.Fatal("expected missing linux installer error")
+	}
+
+	root := t.TempDir()
+	dest, err := ResolveDesktopInstallerPath(root, "../v0.9.0", "../../evil/XGPU.Desktop_0.9.0_x64-setup.exe")
+	if err != nil {
+		t.Fatalf("resolve path failed: %v", err)
+	}
+	if filepath.Base(dest) != "XGPU.Desktop_0.9.0_x64-setup.exe" {
+		t.Fatalf("expected sanitized basename, got %q", dest)
+	}
+	if !bytes.HasPrefix([]byte(dest), []byte(root)) {
+		t.Fatalf("resolved path escaped updates root: %q", dest)
+	}
+}
+
+func TestDesktopUpdaterSupervisedAndDetached(t *testing.T) {
+	winInstaller := []byte("MZ-fake-nsis-installer-bytes")
+	winSum := sha256.Sum256(winInstaller)
+	winHex := hex.EncodeToString(winSum[:])
+
+	linDeb := []byte("!<arch>\nfake-deb-bytes")
+	linSum := sha256.Sum256(linDeb)
+	linHex := hex.EncodeToString(linSum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest", "/releases/tags/v0.9.0":
+			_ = json.NewEncoder(w).Encode(ghRelease{
+				TagName: "v0.9.0",
+				Assets: []ghReleaseAsset{
+					{Name: "XGPU.Desktop_0.9.0_x64-setup.exe", BrowserDownloadURL: srv.URL + "/dl/win"},
+					{Name: "XGPU.Desktop_0.9.0_x64-setup.exe.sha256", BrowserDownloadURL: srv.URL + "/dl/win.sha256"},
+					{Name: "XGPU.Desktop_0.9.0_amd64.deb", BrowserDownloadURL: srv.URL + "/dl/deb"},
+					{Name: "XGPU.Desktop_0.9.0_amd64.deb.sha256", BrowserDownloadURL: srv.URL + "/dl/deb.sha256"},
+				},
+			})
+		case "/releases/tags/v0.9.1":
+			_ = json.NewEncoder(w).Encode(ghRelease{
+				TagName: "v0.9.1",
+				Assets: []ghReleaseAsset{
+					{Name: "XGPU.Desktop_0.9.1_x64-setup.exe", BrowserDownloadURL: srv.URL + "/dl/win"},
+				},
+			})
+		case "/dl/win":
+			_, _ = w.Write(winInstaller)
+		case "/dl/win.sha256":
+			_, _ = w.Write([]byte(winHex + "  XGPU.Desktop_0.9.0_x64-setup.exe\n"))
+		case "/dl/deb":
+			_, _ = w.Write(linDeb)
+		case "/dl/deb.sha256":
+			_, _ = w.Write([]byte(linHex + "  XGPU.Desktop_0.9.0_amd64.deb\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1) Supervised Windows upgrade writes request JSON and triggers OnDesktopUpgradeRestart(path, true).
+	dir := t.TempDir()
+	reqFile := filepath.Join(dir, "desktop-update-request.json")
+	supUpdater := &DesktopUpdater{
+		ReleasesAPI: srv.URL + "/releases",
+		HTTPClient:  srv.Client(),
+		UpdatesDir:  filepath.Join(dir, "updates"),
+		RequestFile: reqFile,
+		GOOS:        "windows",
+		GOARCH:      "amd64",
+	}
+	var logBuf bytes.Buffer
+	res, err := supUpdater.Upgrade(context.Background(), "0.8.0", "latest", &logBuf)
+	if err != nil {
+		t.Fatalf("supervised desktop upgrade failed: %v", err)
+	}
+	if res["target_version"] != "v0.9.0" || res["supervised"] != true || res["restarting"] != true {
+		t.Fatalf("unexpected supervised result: %#v", res)
+	}
+	rawReq, err := os.ReadFile(reqFile)
+	if err != nil {
+		t.Fatalf("expected desktop request file: %v", err)
+	}
+	var req DesktopUpdateRequest
+	if err := json.Unmarshal(rawReq, &req); err != nil {
+		t.Fatalf("invalid request json: %v", err)
+	}
+	if req.Tag != "v0.9.0" || req.SHA256 != winHex || !req.Silent {
+		t.Fatalf("unexpected desktop update request: %+v", req)
+	}
+
+	// Verify runProvision invokes OnDesktopUpgradeRestart for desktop_upgrade.
+	done := make(chan bool, 1)
+	a := &Agent{
+		Version:        "v0.20.0",
+		DesktopVersion: "0.8.0",
+		DesktopUpdater: supUpdater,
+		OnDesktopUpgradeRestart: func(path string, supervised bool) {
+			done <- (path == req.InstallerPath && supervised)
+		},
+	}
+	a.runProvision(protocol.ProvisionDirective{ID: "prov-desk-1", Kind: "desktop_upgrade", Version: "v0.9.0"})
+	if ok := <-done; !ok {
+		t.Fatal("OnDesktopUpgradeRestart received unexpected arguments")
+	}
+
+	// 2) Detached Windows fallback (legacy xgpu-desktop <= v0.8.0 without RequestFile).
+	t.Setenv("XGPU_DESKTOP_UPDATE_REQUEST", "")
+	detUpdater := &DesktopUpdater{
+		ReleasesAPI: srv.URL + "/releases",
+		HTTPClient:  srv.Client(),
+		UpdatesDir:  filepath.Join(dir, "updates-det"),
+		GOOS:        "windows",
+		GOARCH:      "amd64",
+	}
+	detRes, err := detUpdater.Upgrade(context.Background(), "", "0.9.0", nil)
+	if err != nil {
+		t.Fatalf("detached desktop upgrade failed: %v", err)
+	}
+	if detRes["mode"] != "detached_windows" || detRes["restarting"] != true {
+		t.Fatalf("unexpected detached result: %#v", detRes)
+	}
+
+	// 3) Linux .deb download + error cases (missing checksum, invalid tag).
+	linUpdater := &DesktopUpdater{
+		ReleasesAPI: srv.URL + "/releases",
+		HTTPClient:  srv.Client(),
+		UpdatesDir:  filepath.Join(dir, "updates-lin"),
+		GOOS:        "linux",
+		GOARCH:      "amd64",
+	}
+	linRes, err := linUpdater.Upgrade(context.Background(), "0.8.0", "latest", nil)
+	if err != nil {
+		t.Fatalf("linux desktop upgrade failed: %v", err)
+	}
+	if linRes["mode"] != "downloaded" || linRes["sha256"] != linHex {
+		t.Fatalf("unexpected linux result: %#v", linRes)
+	}
+	if _, err := detUpdater.Upgrade(context.Background(), "", "v0.9.1", nil); err == nil {
+		t.Fatal("expected error for missing desktop .sha256")
+	}
+	if _, err := detUpdater.Upgrade(context.Background(), "", "../evil", nil); err == nil {
+		t.Fatal("expected error for invalid desktop version tag")
+	}
+	if _, err := detUpdater.Upgrade(context.Background(), "", "v9.9.9", nil); err == nil {
+		t.Fatal("expected error for 404 desktop release")
+	}
+
+	// Fallback asset selection (.exe without -setup suffix, .deb without arch hint) & invalid filename
+	winFallback, err := SelectDesktopAsset([]ghReleaseAsset{{Name: "XGPU.exe"}}, "windows", "amd64")
+	if err != nil || winFallback.Name != "XGPU.exe" {
+		t.Fatalf("expected fallback .exe, got %+v err=%v", winFallback, err)
+	}
+	linFallback, err := SelectDesktopAsset([]ghReleaseAsset{{Name: "XGPU.deb"}}, "linux", "arm64")
+	if err != nil || linFallback.Name != "XGPU.deb" {
+		t.Fatalf("expected fallback .deb, got %+v err=%v", linFallback, err)
+	}
+	if _, err := ResolveDesktopInstallerPath(dir, "v0.9.0", "."); err == nil {
+		t.Fatal("expected invalid filename error for '.'")
+	}
+
+	// Verify runProvision reports failure when desktop_upgrade fails (e.g. invalid tag).
+	fb := &provisioningBackend{fakeBackend: newBackend()}
+	aErr := &Agent{
+		deps:           deps{backend: fb},
+		DesktopUpdater: detUpdater,
+	}
+	aErr.runProvision(protocol.ProvisionDirective{ID: "prov-desk-err", Kind: "desktop_upgrade", Version: "../bad"})
+	evts := fb.provisionEvents("prov-desk-err")
+	if len(evts) != 2 || evts[1].Status != protocol.StatusFailed {
+		t.Fatalf("expected RUNNING + FAILED events for bad desktop_upgrade, got %#v", evts)
 	}
 }
 
