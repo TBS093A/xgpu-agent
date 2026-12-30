@@ -87,7 +87,7 @@ jobs:
 
       - name: Setup Go for version-stamped release binaries
         if: steps.version.outputs.skip == 'false'
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.mod
