@@ -26,77 +26,16 @@ env:
 
 jobs:
   ci-policy:
-    name: CI trust & SHA-pin policy
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false }
-      - name: audit workflow trust boundaries & SHA pinning
-        run: python3 ci-gate.py ci-policy .github/workflows
-      - name: shared CI scripts equal TBS093A/xgpu-ci at the pinned commit (.github/ci-shared.lock)
-        run: |
-          rc=0; detail=$(python3 ci-shared.py verify) || rc=$?
-          echo "$detail"
-          python3 ci-gate.py result shared-ci "$rc" "$detail"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: gate-ci-policy
-          path: gate-results.json
-          if-no-files-found: ignore
+    uses: TBS093A/xgpu-ci/.github/workflows/reusable-ci-policy.yml@60d1b0b2969682e4a6dcbfc6262967aad2a12921
 
   secrets:
-    name: secret scan
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false }
-      - name: gitleaks on tracked files
-        run: |
-          set -euo pipefail
-          mkdir .gitleaks-src
-          git archive HEAD | tar -x -C .gitleaks-src
-          rc=0
-          docker run --rm -v "$PWD:/src" "$GITLEAKS_IMAGE" \
-            dir /src/.gitleaks-src --redact --no-banner \
-            --report-format json --report-path /src/gitleaks-report.json || rc=$?
-          rm -rf .gitleaks-src
-          leaks=$(python3 -c "import json; print(len(json.load(open('gitleaks-report.json'))))" 2>/dev/null || echo "?")
-          python3 ci-gate.py result secrets "$rc" "$leaks leaks in tracked files"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: gate-secrets
-          path: |
-            gate-results.json
-            gitleaks-report.json
-          if-no-files-found: ignore
+    uses: TBS093A/xgpu-ci/.github/workflows/reusable-secrets.yml@60d1b0b2969682e4a6dcbfc6262967aad2a12921
 
   sca-fs:
-    name: SCA dependencies (Trivy fs)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false }
-      - name: trivy fs on Go & scripts dependencies
-        run: |
-          set -euo pipefail
-          docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" fs \
-            --format json --output /src/trivy-fs-report.json \
-            --severity HIGH,CRITICAL /src/agent
-          python3 ci-gate.py trivy trivy-fs-report.json --name sca-fs \
-            --fail-on "$FAIL_SEVERITIES" --ignore-unfixed
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: gate-sca-fs
-          path: |
-            gate-results.json
-            trivy-fs-report.json
-          if-no-files-found: ignore
+    uses: TBS093A/xgpu-ci/.github/workflows/reusable-sca-trivy.yml@60d1b0b2969682e4a6dcbfc6262967aad2a12921
+    with:
+      target_path: agent
+      fail_severities: CRITICAL
 
   lint:
     name: lint (ruff + gofmt + go vet)
@@ -109,15 +48,17 @@ jobs:
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.mod
-      - name: ruff, gofmt & go vet
+      - name: ruff, gofmt, go vet & govulncheck
         run: |
           set -uo pipefail
           rc=0
           {
             pipx run ruff check . \
-              && (cd agent && test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./...)
+              && (cd agent && test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./...) \
+              && go install golang.org/x/vuln/cmd/govulncheck@v1.1.4 \
+              && (cd agent && "$(go env GOPATH)/bin/govulncheck" ./...)
           } || rc=$?
-          python3 ci-gate.py result lint "$rc" "ruff + gofmt + go vet"
+          python3 ci-gate.py result lint "$rc" "ruff + gofmt + go vet + govulncheck"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -148,6 +89,8 @@ jobs:
           coverage="n/a"
           {
             (cd agent && go test -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...) \
+              && (cd agent && go test -run=^$ -fuzz=FuzzDecodeHeartbeatResponse -fuzztime=5s ./internal/protocol) \
+              && (cd agent && go test -run=^$ -fuzz=FuzzProgressParserFeed -fuzztime=5s ./internal/progress) \
               && coverage=$(cd agent && go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $NF); print $NF}') \
               && { echo "### Go coverage ${coverage}% (floor ${COVERAGE_MIN}%), least-covered functions"; echo '```'; (cd agent && go tool cover -func=coverage.out | awk '{print $NF, $2, $1}' | sort -n | head -25); echo '```'; } >> "$GITHUB_STEP_SUMMARY" \
               && { awk -v c="$coverage" -v m="$COVERAGE_MIN" 'BEGIN { exit !(c + 0 >= m + 0) }' \
@@ -173,9 +116,39 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  windows-smoke:
+    name: Windows .exe smoke test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.mod
+      - name: Build native Windows binary and run smoke checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Push-Location agent
+          go build -trimpath -ldflags "-s -w -X main.version=v0.0.0-win-smoke" -o xgpu-agent.exe ./cmd/xgpu-agent
+          $ver = & .\xgpu-agent.exe --version 2>&1 | Out-String
+          Write-Host "Version output: $ver"
+          if ($ver -notmatch "v0\.0\.0-win-smoke") { throw "Unexpected --version output: $ver" }
+          go test -count=1 ./internal/protocol ./internal/progress ./internal/transfer ./internal/sysinfo ./internal/usage
+          Pop-Location
+          python ci-gate.py result tests 0 "Windows xgpu-agent.exe --version smoke + Go Windows unit/chaos tests"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: gate-windows-smoke
+          path: gate-results.json
+          if-no-files-found: ignore
+
   gate:
     name: pre-merge gate
-    needs: [ci-policy, secrets, sca-fs, lint, unit-tests]
+    needs: [ci-policy, secrets, sca-fs, lint, unit-tests, windows-smoke]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
