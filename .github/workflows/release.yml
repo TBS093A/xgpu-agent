@@ -96,6 +96,8 @@ jobs:
         if: steps.version.outputs.skip == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
           set -euo pipefail
           rm -rf dist && mkdir -p dist
@@ -103,6 +105,15 @@ jobs:
           (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=v$VERSION" -o ../dist/xgpu-agent-linux-arm64 ./cmd/xgpu-agent)
           (cd agent && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=v$VERSION" -o ../dist/xgpu-agent-windows-amd64.exe ./cmd/xgpu-agent)
           (cd dist && for f in xgpu-agent-*; do sha256sum "$f" > "$f.sha256"; done)
+          if [ -n "${MINISIGN_SECRET_KEY:-}" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+            printf '%s\n' "$MINISIGN_SECRET_KEY" > /tmp/xgpu-minisign.key
+            chmod 600 /tmp/xgpu-minisign.key
+            for f in dist/xgpu-agent-linux-amd64 dist/xgpu-agent-linux-arm64 dist/xgpu-agent-windows-amd64.exe; do
+              printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s /tmp/xgpu-minisign.key -m "$f" -t "xgpu-agent v$VERSION $(basename "$f")"
+            done
+            rm -f /tmp/xgpu-minisign.key
+          fi
 
       - name: Attest SLSA build provenance for agent binaries
         if: steps.version.outputs.skip == 'false'
